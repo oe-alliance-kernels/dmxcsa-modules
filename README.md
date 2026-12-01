@@ -36,9 +36,13 @@ opkg install dmxcsa_<version>_<box>.ipk
 dpkg -i dmxcsa_<version>_<box>.deb
 ```
 
-The installer copies the module to `/lib/modules/<kernel>/extra/`, runs
-`depmod`, and sets up boot autoload so the module loads after the DVB driver.
+The installer puts the module for the running kernel into
+`/lib/modules/<kernel>/extra/`, runs `depmod`, and sets up boot autoload so the
+module loads after the DVB driver.
 **Reboot** afterwards.
+
+Where the feed of the image carries dmxcsa, the installer takes over from its
+packages, and a newer dmxcsa from the feed takes over again on the next upgrade.
 
 ## Checking status
 

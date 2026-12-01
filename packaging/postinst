@@ -6,18 +6,23 @@
 # it is the init script at S66, with systemd (DreamOS) a unit; both run before
 # enigma2.
 set -e
-# a box with more than one kernel gets all its modules in /tmp/dmxcsa: move the
-# one whose version magic matches the box's kernel modules into place, drop the rest.
-# Where the same kernel version comes with and without kernel mode NEON, the NEON
-# module is taken only if the running kernel offers it.
-if [ -d /tmp/dmxcsa ]; then
+# the package brings the modules of the box straight into /tmp (no folder of
+# its own, which opkg would leave behind): move the one whose version magic
+# matches the box's kernel modules into place, drop the rest. The module then
+# belongs to no package, so the module package of the feed can take it over.
+# Where the same kernel version comes with and without kernel mode NEON, the
+# NEON module is taken only if the running kernel offers it.
+mods="@MODULES@"
+if [ -n "$mods" ]; then
 	vm() { tr '\0' '\n' < "$1" | sed -n 's/^vermagic=//p' | head -n 1; }
 	neon() { tr '\0' '\n' < "$1" | grep -qx kernel_neon_begin; }
 	x=/lib/modules/$(uname -r)
 	ref=$(find $x -name '*.ko' ! -name dmxcsa.ko | head -n 1)
 	rm -f $x/extra/dmxcsa.ko
 	pick= last=
-	for k in /tmp/dmxcsa/*.ko; do
+	for k in $mods; do
+		k=/tmp/$k
+		[ -f $k ] || continue
 		[ -n "$ref" ] && [ "$(vm $k)" = "$(vm $ref)" ] || continue
 		if neon $k; then
 			last=$k
@@ -32,7 +37,9 @@ if [ -d /tmp/dmxcsa ]; then
 		mkdir -p $x/extra
 		mv $pick $x/extra/dmxcsa.ko
 	fi
-	rm -rf /tmp/dmxcsa
+	for k in $mods; do
+		rm -f /tmp/$k
+	done
 	[ -f $x/extra/dmxcsa.ko ] || { echo "dmxcsa: no module for this kernel in the package"; exit 1; }
 fi
 depmod -a 2>/dev/null || true

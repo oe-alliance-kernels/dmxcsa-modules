@@ -1,6 +1,16 @@
 #!/bin/sh
 # Remove the autoload hooks on uninstall. The module itself is left to the next
 # reboot rather than force-unloaded while it may be descrambling.
+# An upgrade, also to the package of the feed, keeps them: the new package sets
+# them up again. opkg then removes the files of this package, the modules in
+# /tmp that postinst moved away, and fails loudly on a missing one. So put empty
+# ones in their place for it to remove.
+if [ "$1" = upgrade ]; then
+	for k in @MODULES@; do
+		[ -e /tmp/$k ] || : > /tmp/$k
+	done
+	exit 0
+fi
 rm -f /etc/init.d/dmxcsa
 update-rc.d dmxcsa remove 2>/dev/null || true
 if [ -f /lib/systemd/system/dmxcsa.service ]; then
@@ -9,6 +19,6 @@ if [ -f /lib/systemd/system/dmxcsa.service ]; then
 	systemctl daemon-reload 2>/dev/null || true
 fi
 rm -rf /usr/lib/dmxcsa
-# also where postinst moved it there itself (boxes with more than one kernel)
+# the module, which postinst moved into place
 rm -f /lib/modules/$(uname -r)/extra/dmxcsa.ko
 exit 0
