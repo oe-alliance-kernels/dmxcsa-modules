@@ -85,7 +85,7 @@ jobs:
             tar --numeric-owner --owner=0 --group=0 -czf "$W/control.tar.gz" -C "$C" .
             tar --numeric-owner --owner=0 --group=0 -czf "$W/data.tar.gz" -C "$D" .
             echo "2.0" > "$W/debian-binary"
-            ( cd "$W" && ar rc "$GITHUB_WORKSPACE/out/kernel-module-dmxcsa_${VER}_${BOX}.ipk" debian-binary control.tar.gz data.tar.gz )
+            ( cd "$W" && ar rc "$GITHUB_WORKSPACE/out/dmxcsa_${VER}_${BOX}.ipk" debian-binary control.tar.gz data.tar.gz )
 
             # ---- deb (dpkg) for the Dream boxes; Architecture from the kernel arch ----
             if [ "$DEB" = "true" ] && [ -n "$DA" ]; then
@@ -94,7 +94,7 @@ jobs:
               sed -e "s/@VER@/$VER/" -e "s/@BOX@/$BOX/" -e "s/@ARCH@/$DA/" packaging/control.in > "$DB/DEBIAN/control"
               cp "$C/postinst" "$DB/DEBIAN/postinst"
               cp "$C/prerm" "$DB/DEBIAN/prerm"
-              fakeroot dpkg-deb -Z xz --build "$DB" "out/kernel-module-dmxcsa_${VER}_${BOX}.deb"
+              fakeroot dpkg-deb -Z xz --build "$DB" "out/dmxcsa_${VER}_${BOX}.deb"
             fi
           done
 

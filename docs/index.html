@@ -95,11 +95,12 @@ const status = document.getElementById("status");
 const list = document.getElementById("list");
 let boxes = [];
 
-// dmxcsa-<box>-<kernel version>[-<variant>].ko, kernel-module-dmxcsa_<version>_<box>.ipk/.deb
+// dmxcsa-<box>-<kernel version>[-<variant>].ko, dmxcsa_<version>_<box>.ipk/.deb
+// (kernel-module-dmxcsa_... up to 2.0-preview3)
 function boxOf(name) {
 	let m = name.match(/^dmxcsa-([^-]+)-.+\.ko$/);
 	if (m) return m[1];
-	m = name.match(/^kernel-module-dmxcsa_.+_([^_]+)\.(ipk|deb)$/);
+	m = name.match(/^(?:kernel-module-)?dmxcsa_.+_([^_]+)\.(ipk|deb)$/);
 	return m ? m[1] : null;
 }
 

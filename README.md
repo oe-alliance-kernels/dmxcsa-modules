@@ -1,4 +1,4 @@
-# kernel-module-dmxcsa
+# dmxcsa-modules
 
 `dmxcsa` descrambles **CSA-ALT** inside the kernel, so the userspace player does
 not have to. One scrambled service is handled in software by the module; free
@@ -27,13 +27,13 @@ files of a receiver by its box name.
 **opkg receivers** (most enigma2 images):
 
 ```sh
-opkg install kernel-module-dmxcsa_<version>_<box>.ipk
+opkg install dmxcsa_<version>_<box>.ipk
 ```
 
 **Debian-based receivers** (certain Dreamboxes):
 
 ```sh
-dpkg -i kernel-module-dmxcsa_<version>_<box>.deb
+dpkg -i dmxcsa_<version>_<box>.deb
 ```
 
 The installer copies the module to `/lib/modules/<kernel>/extra/`, runs
@@ -107,8 +107,8 @@ Each release `vX.Y` provides, per receiver:
 | File | What it is |
 |---|---|
 | `dmxcsa-<box>-<kernel version>.ko` | the raw kernel module |
-| `kernel-module-dmxcsa_<version>_<box>.ipk` | opkg installer (module + autoload) |
-| `kernel-module-dmxcsa_<version>_<box>.deb` | Debian installer (selected Dreamboxes) |
+| `dmxcsa_<version>_<box>.ipk` | opkg installer (module + autoload) |
+| `dmxcsa_<version>_<box>.deb` | Debian installer (selected Dreamboxes) |
 
 Each module is built against that receiver's exact kernel, so it matches the
 running kernel's version magic (and, where the kernel uses it, its symbol
