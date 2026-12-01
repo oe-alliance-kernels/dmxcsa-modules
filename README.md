@@ -46,18 +46,19 @@ packages, and a newer dmxcsa from the feed takes over again on the next upgrade.
 
 ## Checking status
 
-The module exports a live status page and a small sysfs attribute.
+The module exports a live status page and a few sysfs files.
 
 ```sh
 cat /proc/dmxcsa
 ```
 
-shows the version, whether it is enabled, which shadow demux node it uses,
-the active path when it is descrambling, and running counters: packets read and
-written, scrambled / descrambled / no-key, PES starts that came out good or bad,
-CA ioctls seen and used, even/odd control words, decoder-filter moves, the
-playback delay, and a per-service line with its algorithm, key state, table and
-pids.
+shows, in sections with a label and its value on each line: the state, the
+last message and the settings in force; the counters since the module was
+loaded; the same counters for the service now playing, since it came up,
+with its playback delay, delay line, tap and pace; the decoder filters; the
+readers (recordings, timeshift, streams); and the slots with their keys, key
+table (`wait` until the first PES start has shown it), pids and packets.
+`bad` PES starts should stay 0.
 
 ```sh
 cat /sys/module/dmxcsa/active
@@ -67,27 +68,62 @@ lists the demux node numbers currently being descrambled (empty when idle). The
 module raises a sysfs/uevent notification whenever this changes, so a client can
 subscribe instead of polling.
 
+```sh
+cat /sys/module/dmxcsa/shadows
+```
+
+lists, for each demux node whose decoder runs on a shadow, `<node>:<shadow>`,
+e.g. `0:10` (empty when idle). On the shadow the stream is already clear, so
+readers such as a bitrate display, an audio channel probe or HDR detection read
+it there, with the pids of the service as on the live demux; the module moves
+their filters to the pids it uses on the shadow and gives TS packets back under
+the pid asked for. Like `active`, it notifies when it changes.
+
+```sh
+cat /sys/module/dmxcsa/latecw
+cat /sys/module/dmxcsa/badcw
+```
+
+keep the last 16 control words that came too late for the playback delay
+(`latecw`) and that came but did not open their period (`badcw`), a line each,
+oldest first. A line starts with the local time and the control word as the
+log of the CA client shows them, so the two can be laid side by side:
+
+```
+2026-12-01 22:08:18  cw=0123456789ABCDEF late=654ms delay=100>884ms result=raised buffer=248/511KB video=04ff audio=0503
+2026-12-01 22:31:52  cw=FEDCBA9876543210 video=04ff audio=0503
+```
+
+`latecw` adds how late the word came, the delay before and after, whether it
+was raised (`raised`; `limit` more than the delay can take; `max` at its
+ceiling; `fixed` set by hand) and the fill of the delay line. Both notify when
+a line is added.
+
 ## Parameters
 
 Parameters are read from `/sys/module/dmxcsa/parameters/<name>`. The writable
-ones can be changed at runtime, e.g. `echo 1 > /sys/module/dmxcsa/parameters/debug`;
-all of them can also be set at load time, e.g. `modprobe dmxcsa shadow=5` or in
-`/etc/modprobe.d/dmxcsa.conf` with `options dmxcsa delay=0`.
+ones are changed at runtime, e.g. `echo 1 > /sys/module/dmxcsa/parameters/debug`;
+they hold until the next reboot. Options in `/etc/modprobe.d/` are not
+supported: the installers and the boot script remove
+`/etc/modprobe.d/dmxcsa.conf`. The right values come with the module.
 
 | Parameter | Default | Writable | Meaning |
 |---|---|---|---|
 | `adapter` | `0` | load only | DVB adapter the module works on |
-| `shadow` | `-1` | load only | demux node the decoder runs on while descrambling; `-1` picks an unused one near the middle |
+| `shadow` | per box | yes | demux node the decoder runs on while descrambling, from the next channel change on; `-1` picks an unused one near the middle, `last` takes the last node. Reading it is not the node in use, that is in `shadows` |
 | `enabled` | `1` | yes | `0` = stay out entirely |
 | `delay` | `-1` | yes | playback delay in ms: `-1` automatic, `0` off, up to `5000` fixed |
 | `debug` | `0` | yes | `1` log table probes and bad PES starts, `2` also every PES filter, `3` also every CA call |
 | `relink` | per box | yes | `1` = CSA-ALT pids are re-linked to their slot and taken back after every filter start, so a channel the driver left on old keys is let through |
-| `rebind` | per box | yes | bitmask for decoders whose filters moved: `1` stop/play, `2` + select source, `4` + stream type, `16` no PCR on the shadow, `32` the full start sequence |
+| `pace` | per box | yes | `1` = behind a tap that hands over in blocks, the stream goes to the decoder paced by its PCR; `0` = never, what is due goes on at once; from the next channel change on |
+| `rebind` | per box | yes | bitmask for decoders whose filters moved: `1` stop/play, `2` + select source, `4` + stream type, `16` no PCR on the shadow, `32` the full start sequence, `64` the path is not set up anew after a dark period, `128` with `16` a further decoder (picture in picture, mosaic window) still gets its PCR on its shadow, from the next channel change on |
 | `test_cw` | — | yes | testing aid for the next control word (see below) |
 
-`relink` and `rebind` default to values chosen per receiver at build time; the
-installed module already carries the right ones, so you normally leave them
-alone.
+`shadow`, `pace`, `relink` and `rebind` default to values chosen per receiver
+at build time; the installed module already carries the right ones, so you
+normally leave them alone. `shadow` and `pace` can be changed while running to
+try another value: set it, change the channel and back, and see whether
+picture and sound come.
 
 ### Testing with `test_cw`
 
@@ -106,7 +142,7 @@ Watch the effect in `/proc/dmxcsa`.
 
 ## What a Release contains
 
-Each release `vX.Y` provides, per receiver:
+Each release (tagged by its version, e.g. `2.0-preview3`) provides, per receiver:
 
 | File | What it is |
 |---|---|
