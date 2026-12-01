@@ -135,6 +135,9 @@ if [ -n "$VF" ] && [ -f "$VF" ]; then
 	grep -iE "^Version:|^ConfigDir:|^TempDir:|Streamrelay" "$VF"
 	echo "-- oscam.conf [streamrelay]/[dvbapi] --"
 	[ -n "$CD" ] && awk '/^\[/{s=$0} s=="[streamrelay]"||s=="[dvbapi]"' "$CD/oscam.conf" 2>/dev/null
+	# disablecrccws* lives in [global]; CSA-ALT needs it for the Sky CAIDs or the CW is mangled
+	echo "-- oscam.conf disablecrccws (global) --"
+	[ -n "$CD" ] && grep -niE "^[[:space:]]*disablecrccws" "$CD/oscam.conf" 2>/dev/null
 else
 	echo "(no oscam.version - oscam not running?)"
 fi
