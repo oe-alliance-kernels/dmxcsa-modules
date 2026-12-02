@@ -99,6 +99,51 @@ was raised (`raised`; `limit` more than the delay can take; `max` at its
 ceiling; `fixed` set by hand) and the fill of the delay line. Both notify when
 a line is added.
 
+## Playback delay
+
+A control word that comes after its crypto period has started leaves the start
+of that period undecryptable: picture and sound break up for a moment. So
+dmxcsa holds the stream back briefly before it goes on, long enough for even a
+late word to be there when the packets leave. Recordings, timeshift and
+streams are held back by the same amount, so picture and sound stay together.
+
+The delay is automatic by default:
+
+- It starts at 100 ms when a service comes up.
+- When a word comes later than the delay covers, the delay is raised at the
+  next period boundary, in one step, by that shortfall plus a margin of a
+  fifth of it, at least 100 ms, up to 5000 ms. The picture may stop for that
+  moment.
+- From then on the raised delay covers every later word that comes as late
+  as that, without any break: such words no longer count as late and do not
+  show up in `latecw`. Only a word that is later still raises the delay
+  again. The delay is never lowered while the service plays.
+- It is not raised for a word that even 5000 ms would not cover, nor for the
+  first word after a period that no word opened: that ends an outage of the
+  source and says nothing about the delay needed.
+- What was learned stays while the service plays, also when its stream is set
+  up anew after a dark period. Changing to another service starts at 100 ms
+  again.
+
+Every raise is listed in `latecw` (see above), the delay in force is the
+`delay` line of `/proc/dmxcsa`.
+
+The `delay` parameter sets it:
+
+```sh
+# fixed delay of 800 ms (up to 5000)
+echo 800 > /sys/module/dmxcsa/parameters/delay
+
+# no delay: a late word costs the start of its period
+echo 0 > /sys/module/dmxcsa/parameters/delay
+
+# automatic again (default)
+echo -1 > /sys/module/dmxcsa/parameters/delay
+```
+
+A new value applies from the next channel change on and holds until the next
+reboot.
+
 ## Parameters
 
 Parameters are read from `/sys/module/dmxcsa/parameters/<name>`. The writable
@@ -112,7 +157,7 @@ supported: the installers and the boot script remove
 | `adapter` | `0` | load only | DVB adapter the module works on |
 | `shadow` | per box | yes | demux node the decoder runs on while descrambling, from the next channel change on; `-1` picks an unused one near the middle, `last` takes the last node. Reading it is not the node in use, that is in `shadows` |
 | `enabled` | `1` | yes | `0` = stay out entirely |
-| `delay` | `-1` | yes | playback delay in ms: `-1` automatic, `0` off, up to `5000` fixed |
+| `delay` | `-1` | yes | playback delay in ms: `-1` automatic, `0` off, up to `5000` fixed; see [Playback delay](#playback-delay) |
 | `debug` | `0` | yes | `1` log table probes and bad PES starts, `2` also every PES filter, `3` also every CA call |
 | `relink` | per box | yes | `1` = CSA-ALT pids are re-linked to their slot and taken back after every filter start, so a channel the driver left on old keys is let through |
 | `pace` | per box | yes | `1` = behind a tap that hands over in blocks, the stream goes to the decoder paced by its PCR; `0` = never, what is due goes on at once; from the next channel change on |
