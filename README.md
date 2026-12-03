@@ -99,6 +99,32 @@ was raised (`raised`; `limit` more than the delay can take; `max` at its
 ceiling; `fixed` set by hand) and the fill of the delay line. Both notify when
 a line is added.
 
+```sh
+cat /sys/module/dmxcsa/drops
+```
+
+keeps the last 16 times the stream to the decoder lost data or ran late, one
+line per kind and second, in the same form:
+
+```
+2026-12-02 09:14:03  kind=pace-full count=37 kb=412 lead=1000ms video=02ff audio=0302
+2026-12-02 09:14:20  kind=line-full count=12 kb=96 buffer=894/894KB video=02ff audio=0302
+```
+
+| `kind=` | where |
+|---|---|
+| `tap-overflow` | the driver's tap buffer ran over |
+| `tap-gap` | packets were missing from the driver already |
+| `line-full` | the delay line was full |
+| `line-skip` | the head of the delay line was too old and was skipped |
+| `pace-full` | the pace buffer was full |
+| `pace-late` | a block came later than its pace; nothing lost, but a stall |
+| `write-fail` | the decoder took nothing |
+| `further` | the dvr of a further decoder (picture in picture) was full |
+
+When picture or sound break up, this file shows whether data went missing on
+the way to the decoder and where.
+
 ## Playback delay
 
 A control word that comes after its crypto period has started leaves the start
