@@ -133,6 +133,8 @@ if [ -n "$VF" ] && [ -f "$VF" ]; then
 	CD=$(sed -n 's/^ConfigDir:[[:space:]]*//p' "$VF" | tr -d ' \r')
 	TD=$(sed -n 's/^TempDir:[[:space:]]*//p' "$VF" | tr -d ' \r')
 	grep -iE "^Version:|^ConfigDir:|^TempDir:|Streamrelay" "$VF"
+	# without the extended CW API built in oscam never asks for CSA-ALT, whatever oscam.conf says
+	grep -iE "extended CW API" "$VF" || echo "(oscam.version has no extended CW API line)"
 	echo "-- oscam.conf [streamrelay]/[dvbapi] --"
 	[ -n "$CD" ] && awk '/^\[/{s=$0} s=="[streamrelay]"||s=="[dvbapi]"' "$CD/oscam.conf" 2>/dev/null
 	# disablecrccws* lives in [global]; CSA-ALT needs it for the Sky CAIDs or the CW is mangled
