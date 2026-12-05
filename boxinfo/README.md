@@ -3,7 +3,7 @@
 `dmxcsa-boxinfo.sh` is a **read-only** survey for the dmxcsa test. It changes
 nothing on the box: no files are written (other than the output you redirect),
 no module is loaded, no service is restarted. It reads **no passwords and no
-reader data**.
+reader data**, and no control word.
 
 Its purpose is to let us trace the per-box choices in the module (bitslice
 backend, rebind value, shadow source, kernel quirks) back to what the hardware
@@ -25,12 +25,19 @@ curl -fsSL https://raw.githubusercontent.com/oe-alliance-kernels/dmxcsa-modules/
 Then send the **`/tmp/dmxcsa-boxinfo-<box>.txt`** file back, together with your **box model**,
 **image/version** and whether descrambling worked.
 
+**Dropouts of picture or sound:** run it right after the dropout, with the
+channel still on. The module keeps only the last 16 dropouts and late control
+words, and the counters of a channel only while it plays. Say at what time
+(box clock) the dropout came and whether a recording, timeshift, stream or PiP
+was running.
+
 ## What it reports
 
 System and kernel, CPU features (NEON, arch), the relevant kernel config
 (`MODVERSIONS`, `KERNEL_MODE_NEON`, `ARM64`/`CPU_V7`/`MIPS`, endianness, `HZ`,
 DVB core), loaded modules and their vermagic, whether the boot autoload is set
 up (init script, its start link or systemd unit, `modules.dep`, no early loader
-left over - summed up in an `autoload: OK` line), the DVB nodes, which driver serves
+left over - summed up in an `autoload: OK` line), the module's status with its
+last dropouts and late or wrong control words and its parameters, the DVB nodes, which driver serves
 the demux/ca/video/audio nodes, which processes hold the DVB nodes, and the
 installed kernel and libdvbcsa versions.

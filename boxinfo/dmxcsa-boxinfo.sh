@@ -2,6 +2,8 @@
 # dmxcsa box survey - reads only, changes nothing.
 # Usage on the box:  sh /tmp/dmxcsa-boxinfo.sh > /tmp/dmxcsa-boxinfo-$(hostname).txt 2>&1
 # Then send that /tmp/dmxcsa-boxinfo-<box>.txt back. No passwords or reader data are read.
+# After a dropout run it at once, with the channel still on: the module keeps
+# only the last 16 dropouts, and the counters of a channel only while it plays.
 
 echo "== system"
 uname -a
@@ -41,8 +43,19 @@ for f in /etc/modules-load.d/*.conf /etc/modprobe.d/*.conf; do
 done
 
 echo "== dmxcsa"
+# the box clock, to match the times in drops, latecw and badcw to a dropout
+date "+%Y-%m-%d %H:%M:%S %Z"
 if [ -r /proc/dmxcsa ]; then
 	cat /proc/dmxcsa
+	# the last 16 dropouts and late or wrong control words; empty when the
+	# module lost nothing. Older modules lack some of these files
+	S=/sys/module/dmxcsa
+	# privacy: no control word, the time of a line is enough
+	for f in version active shadows drops latecw badcw; do
+		[ -r $S/$f ] && echo "-- $f:" && sed 's/cw=[0-9A-Fa-f]*/cw=.../g' $S/$f
+	done
+	echo "-- parameters:"
+	grep . $S/parameters/* 2>/dev/null | sed "s|^$S/parameters/||"
 else
 	echo "dmxcsa not loaded (no /proc/dmxcsa)"
 fi
