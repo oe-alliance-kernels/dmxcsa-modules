@@ -174,6 +174,15 @@ echo "== fcc"
 ls -l /dev/fcc* 2>/dev/null || echo "(no /dev/fcc*)"
 for p in /proc/[0-9]*; do ls -l "$p/fd" 2>/dev/null | grep -q /dev/fcc && echo "fcc held by $(cat "$p/comm" 2>/dev/null)"; done
 
+echo "== video output"
+# what the box sends over hdmi and what is set for it; the picture the
+# service sends is the video line in /proc/dmxcsa. A setting at its default
+# is not in the settings file.
+for f in videomode hdmi_colorspace hdmi_colordepth hdmi_hdrtype; do
+	[ -r /proc/stb/video/$f ] && echo "$f: $(cat /proc/stb/video/$f)"
+done
+grep -E "^config\.av\.(videoport|videomode|videorate|autores|smart1080p|hdmicolorspace|hdmicolordepth|hdmihdrtype)" /etc/enigma2/settings 2>/dev/null
+
 echo "== kernel modules installed"
 opkg list-installed 2>/dev/null | grep -E "^kernel-image|libdvbcsa"
 
