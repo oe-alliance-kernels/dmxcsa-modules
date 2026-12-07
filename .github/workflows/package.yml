@@ -97,3 +97,13 @@ jobs:
 
       - name: Attach installers to the release
         run: gh release upload "$TAG" out/* --repo "$GITHUB_REPOSITORY" --clobber
+
+      # editing the notes sends "edited", not "published", so this does not loop
+      - name: Put the download counter on top of the release notes
+        run: |
+          BADGE="![Downloads](https://img.shields.io/github/downloads/$GITHUB_REPOSITORY/$TAG/total?color=blue&style=flat-square)"
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
+          if ! grep -qF "$BADGE" notes.md; then
+            { echo "$BADGE"; echo; cat notes.md; } > notes.new
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file notes.new
+          fi
