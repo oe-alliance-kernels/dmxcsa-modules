@@ -1,5 +1,11 @@
 # dmxcsa-modules
 
+[![License: GPL v2](https://img.shields.io/badge/License-GPL%20v2-blue.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)
+[![Build Status](https://github.com/oe-alliance-kernels/dmxcsa-modules/actions/workflows/package.yml/badge.svg)](https://github.com/oe-alliance-kernels/dmxcsa-modules/actions/workflows/package.yml)
+[![Latest Version](https://img.shields.io/github/v/tag/oe-alliance-kernels/dmxcsa-modules?label=Latest%20Version&color=darkviolet)](https://github.com/oe-alliance-kernels/dmxcsa-modules/tags)
+[![Latest Release](https://img.shields.io/github/release-date/oe-alliance-kernels/dmxcsa-modules?label=From&color=darkviolet)](https://github.com/oe-alliance-kernels/dmxcsa-modules/releases/latest)
+[![GitHub all releases](https://img.shields.io/github/downloads/oe-alliance-kernels/dmxcsa-modules/total.svg?label=Downloads&color=blue)](https://github.com/oe-alliance-kernels/dmxcsa-modules/releases)
+
 `dmxcsa` descrambles **CSA-ALT** inside the kernel, so the userspace player does
 not have to. One scrambled service is handled in software by the module; free
 and plain-CSA services stay on the hardware path, untouched.
@@ -241,4 +247,4 @@ the running kernel:
 
 ## License
 
-GPL-2.0-or-later.
+GPL-2.0-or-later, see [LICENSE](LICENSE).
