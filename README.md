@@ -3,8 +3,8 @@
 [![License: GPL v2](https://img.shields.io/badge/License-GPL%20v2-blue.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)
 [![Build Status](https://github.com/oe-alliance-kernels/dmxcsa-modules/actions/workflows/package.yml/badge.svg)](https://github.com/oe-alliance-kernels/dmxcsa-modules/actions/workflows/package.yml)
 [![Latest Version](https://img.shields.io/github/v/tag/oe-alliance-kernels/dmxcsa-modules?label=Latest%20Version&color=darkviolet)](https://github.com/oe-alliance-kernels/dmxcsa-modules/tags)
-[![Latest Release](https://img.shields.io/github/release-date/oe-alliance-kernels/dmxcsa-modules?label=From&color=darkviolet)](https://github.com/oe-alliance-kernels/dmxcsa-modules/releases/latest)
-[![GitHub all releases](https://img.shields.io/github/downloads/oe-alliance-kernels/dmxcsa-modules/total.svg?label=Downloads&color=blue)](https://github.com/oe-alliance-kernels/dmxcsa-modules/releases)
+[![Latest Release](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Foe-alliance-kernels%2Fdmxcsa-modules%2Fbadges%2Frelease-date.json)](https://github.com/oe-alliance-kernels/dmxcsa-modules/releases/latest)
+[![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Foe-alliance-kernels%2Fdmxcsa-modules%2Fbadges%2Fdownloads.json)](https://github.com/oe-alliance-kernels/dmxcsa-modules/releases)
 
 `dmxcsa` descrambles **CSA-ALT** inside the kernel, so the userspace player does
 not have to. One scrambled service is handled in software by the module; free

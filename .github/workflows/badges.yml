@@ -1,0 +1,62 @@
+name: badges
+
+# Count the downloads of the installers (.ipk, .deb) for the badges. The
+# modules (.ko) are left out of the badges: the image builds fetch them per
+# box, so they count builds, not installs; counts.json keeps all three
+# numbers. shields.io itself times out on releases this
+# size, so the counts go as small endpoint files onto the branch "badges",
+# which always holds a single commit, replaced only when a count changed.
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_run:
+    workflows: [package]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: badges
+
+jobs:
+  badges:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Count the downloads
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[] | select(.draft | not) | {tag: .tag_name, date: .published_at, pre: .prerelease, ipk: ([.assets[] | select(.name | endswith(".ipk")) | .download_count] | add // 0), deb: ([.assets[] | select(.name | endswith(".deb")) | .download_count] | add // 0), ko: ([.assets[] | select(.name | endswith(".ko")) | .download_count] | add // 0)} | .n = .ipk + .deb' > releases.jsonl
+
+          FMT='def fmt: if . < 1000 then tostring elif . < 10000 then ((. / 100 | round) / 10 | tostring) + "k" else (. / 1000 | round | tostring) + "k" end;
+               def badge(l; m; c): {schemaVersion: 1, label: l, message: m, color: c};'
+
+          jq -s "$FMT"' badge("Downloads"; map(.n) | add | fmt; "blue")' releases.jsonl > out/downloads.json
+          # all counts, the modules included; for reference, not shown as a badge
+          jq -s '{total: {ipk: (map(.ipk) | add), deb: (map(.deb) | add), ko: (map(.ko) | add)}, releases: map({tag, ipk, deb, ko})}' releases.jsonl > out/counts.json
+          jq -s "$FMT"' map(select(.pre | not)) | sort_by(.date) | last | badge("From"; .date[:10] + " " + .date[11:16] + " UTC"; "darkviolet")' releases.jsonl > out/release-date.json
+          # the badge of a release spells out the exact count
+          jq -c "$FMT"' {tag, b: badge("Downloads"; .n | tostring; "blue")}' releases.jsonl | while read -r L; do
+            jq .b <<< "$L" > "out/downloads-$(jq -r .tag <<< "$L").json"
+          done
+          head -n 50 out/*.json
+
+      - name: Replace the commit on the branch badges if a count changed
+        working-directory: out
+        run: |
+          set -euo pipefail
+          git init -q -b badges
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git add -A
+          if git fetch -q --depth 1 origin badges 2>/dev/null && git diff --cached --quiet FETCH_HEAD; then
+            echo "counts unchanged"
+            exit 0
+          fi
+          git commit -q -m "Download counts for the badges"
+          git push -q -f origin HEAD:badges

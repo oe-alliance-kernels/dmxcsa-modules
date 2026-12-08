@@ -101,7 +101,9 @@ jobs:
       # editing the notes sends "edited", not "published", so this does not loop
       - name: Put the download counter on top of the release notes
         run: |
-          BADGE="![Downloads](https://img.shields.io/github/downloads/$GITHUB_REPOSITORY/$TAG/total?color=blue&style=flat-square)"
+          # the count comes from the branch badges, see badges.yml
+          RAW="https%3A%2F%2Fraw.githubusercontent.com%2F${GITHUB_REPOSITORY//\//%2F}%2Fbadges%2Fdownloads-$TAG.json"
+          BADGE="![Downloads](https://img.shields.io/endpoint?url=$RAW&style=flat-square)"
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > notes.md
           if ! grep -qF "$BADGE" notes.md; then
             { echo "$BADGE"; echo; cat notes.md; } > notes.new
