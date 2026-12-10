@@ -127,7 +127,7 @@ line per kind and second, in the same form:
 | `pace-late` | a block came later than its pace; nothing lost, but a stall |
 | `write-fail` | the decoder took nothing |
 | `further` | the dvr of a further decoder (picture in picture) was full |
-| `decoder-unfed` | nothing went to the decoder for 100 ms up to 3 s (`longest=`); longer counts as a dark period |
+| `decoder-unfed` | nothing went to the decoder for 500 ms up to 3 s (`longest=`); longer counts as a dark period |
 
 When picture or sound break up, this file shows whether data went missing on
 the way to the decoder and where.
@@ -190,22 +190,19 @@ supported: the installers and the boot script remove
 | `adapter` | `0` | load only | DVB adapter the module works on |
 | `enabled` | `1` | yes | `0` = stay out entirely |
 | `delay` | `-1` | yes | playback delay in ms: `-1` automatic, `0` off, up to `5000` fixed; see [Playback delay](#playback-delay) |
-| `debug` | `0` | yes | `1` log table probes, bad PES starts, delay details, late pace blocks and decoder pauses from 50 ms (from 100 ms they are always logged); `2` also every PES filter, every command to the audio and video decoder and every demux start, stop and source; `3` also every CA call |
+| `debug` | `0` | yes | `1` log table probes, bad PES starts, delay details, late pace blocks and decoder pauses from 100 ms (from 500 ms they are always logged); `2` also every PES filter, every command to the audio and video decoder and every demux start, stop and source; `3` also every CA call |
 | `shadow` | `-1`; `last` on osmini, osminiplus | yes | demux node the decoder runs on while descrambling, from the next channel change on: `-1` picks an unused one near the middle, `last` takes the last node, a number that node. Read, it gives the node asked for or the one picked; the node in use per service is in `shadows` |
 | `pace` | `1`; `0` on et5x00, et6x00, et9x00, dm500hd, dm500hdv2, dm7020hd, dm7020hdv2, dm800se, dm800sev2 | yes | `1` = behind a tap that hands over in blocks, the stream goes to the decoder paced by its PCR; `0` = never, what is due goes on at once; from the next channel change on |
-| `pace_lead_ms` | `0` | yes | how far ahead the pace feeds the decoder, in ms: `0` = automatic, the time one handover block plays at the channel's bitrate, ×1.75 plus 100 ms, at most 2000; a number fixes it (at most 2000). The first picture after a channel change comes about that much later; from the next channel change on |
-| `pace_move` | `0` | yes | `1` = a block that comes late or close moves the pace back, the lead grows for the rest of the channel; `0` = the lead stays as set at the start; at once |
+| `recpump` | `1` | yes | `1` = on the Broadcom Nexus receivers (Vu+, Gigablue, AXAS E4HD and the other gfutures ones) the stream is read evenly from a recorder of the module's own; `0` = the driver hands it over in blocks, as on the other receivers, for testing; from the next channel change on |
 | `tap_kb` | `2048` | yes | the tap's buffer in KB, `64`–`8192`; from the next channel change on |
 | `tap_recording` | `0`; `1` on u57 boxes (protek4kx2 and others) | yes | `1` = the tap is set up the way a recording sets its own up, for drivers that feed only such a tap; a running tap is set up anew at once |
-| `feed_kb` | `0` | yes | the least the decoder gets in one write, in KB: `0` = automatic, 32 (4 while the sound is MPEG), 64 on HiSilicon and Amlogic; at most 64; at once |
-| `feed_wait` | `100`; `20` on HiSilicon | yes | ms what has come due waits for `feed_kb` to fill before it goes on anyway; at once |
 | `relink` | `0`; `1` on Dreamboxes other than DreamOne and DreamTwo | yes | `1` = CSA-ALT pids are re-linked to their slot and taken back after every filter start, so a channel the driver left on old keys is let through |
 | `rebind` | `-1` | yes | bitmask for decoders whose filters moved: `1` stop/play, `2` + select source, `4` + stream type, `16` no PCR on the shadow, `32` the full start sequence, `64` the path is not set up anew after a dark period, `128` with `16` a further decoder (picture in picture, mosaic window) still gets its PCR on its shadow; from the next channel change on. `-1` takes the receiver's value at load: `23` Broadcom, `55` HiSilicon, `17` the other Dreamboxes, `64` Amlogic, `0` others, plus `32` where the driver has fast channel change (e.g. `55` on the Vu+ Uno 4K). Read, it gives the value in force |
 | `test_cw` | — | yes | testing aid for the next control word (see below) |
 
 Defaults with receivers named after them are built into the module for those
 receivers; the installed module already carries the right ones, so you
-normally leave them alone. `shadow`, `pace` and `pace_lead_ms` can be changed
+normally leave them alone. `shadow`, `pace` and `recpump` can be changed
 while running to try another value: set it, change the channel and back, and
 see whether picture and sound come.
 
