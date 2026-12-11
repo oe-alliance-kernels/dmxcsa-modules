@@ -192,6 +192,7 @@ supported: the installers and the boot script remove
 | `delay` | `-1` | yes | playback delay in ms: `-1` automatic, `0` off, up to `5000` fixed; see [Playback delay](#playback-delay) |
 | `debug` | `0` | yes | `1` log table probes, bad PES starts, delay details, late pace blocks and decoder pauses from 100 ms (from 500 ms they are always logged); `2` also every PES filter, every command to the audio and video decoder and every demux start, stop and source; `3` also every CA call |
 | `shadow` | `-1`; `last` on osmini, osminiplus | yes | demux node the decoder runs on while descrambling, from the next channel change on: `-1` picks an unused one near the middle, `last` takes the last node, a number that node. Read, it gives the node asked for or the one picked; the node in use per service is in `shadows` |
+| `prebuffer` | `0` | yes | ms the decoder's stream starts with in hand, `0`–`2000`: the first packets of a channel are held that much longer and then go at once, and the decoder keeps that much buffered for good. For receivers and amplifiers that drop sound with AC3/DTS passthrough when the stream comes just in time; the channel change takes that much longer. From the next channel change on |
 | `pace` | `1`; `0` on et5x00, et6x00, et9x00, dm500hd, dm500hdv2, dm7020hd, dm7020hdv2, dm800se, dm800sev2 | yes | `1` = behind a tap that hands over in blocks, the stream goes to the decoder paced by its PCR; `0` = never, what is due goes on at once; from the next channel change on |
 | `recpump` | `1` | yes | `1` = on the Broadcom Nexus receivers (Vu+, Gigablue, AXAS E4HD and the other gfutures ones) the stream is read evenly from a recorder of the module's own; `0` = the driver hands it over in blocks, as on the other receivers, for testing; from the next channel change on |
 | `tap_kb` | `2048` | yes | the tap's buffer in KB, `64`–`8192`; from the next channel change on |
@@ -205,6 +206,17 @@ receivers; the installed module already carries the right ones, so you
 normally leave them alone. `shadow`, `pace` and `recpump` can be changed
 while running to try another value: set it, change the channel and back, and
 see whether picture and sound come.
+
+`prebuffer` is the exception: it depends on the receiver or amplifier behind
+the box, so the module has no value for it. Where the image has no setting
+for it, set it on the `modprobe` line of `/etc/init.d/dmxcsa`:
+
+```sh
+modprobe dmxcsa prebuffer=1500
+```
+
+An update of dmxcsa writes the init script anew; the value has to be set
+again after it.
 
 ### Testing with `test_cw`
 
