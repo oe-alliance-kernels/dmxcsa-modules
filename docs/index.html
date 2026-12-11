@@ -96,16 +96,18 @@ const list = document.getElementById("list");
 let boxes = [];
 
 // dmxcsa-<box>-<kernel version>[-<variant>].ko, dmxcsa_<version>_<box>.ipk/.deb
-// (kernel-module-dmxcsa_... up to 2.0-preview3)
+// (kernel-module-dmxcsa_... up to 2.0-preview3); the Neutrino boxes are
+// ni_<box> and ddt_<box>, an NI box of the same name as an OE one stays apart
 function boxOf(name) {
 	let m = name.match(/^dmxcsa-([^-]+)-.+\.ko$/);
 	if (m) return m[1];
-	m = name.match(/^(?:kernel-module-)?dmxcsa_.+_([^_]+)\.(ipk|deb)$/);
+	m = name.match(/^(?:kernel-module-)?dmxcsa_.+?_((?:ni_)?[^_]+)\.(ipk|deb)$/);
 	return m ? m[1] : null;
 }
 
 function describe(name, box, modules) {
 	const pick = modules > 1 ? ", picks the module for the running kernel" : "";
+	if (name.endsWith(".ipk") && box.startsWith("ni_")) return "installer for opkg neutrino-images" + pick;
 	if (name.endsWith(".ipk")) return "installer for opkg enigma2 images" + pick;
 	if (name.endsWith(".deb")) return "installer for dpkg enigma2 images" + pick;
 	const kv = name.slice(("dmxcsa-" + box + "-").length, -".ko".length);

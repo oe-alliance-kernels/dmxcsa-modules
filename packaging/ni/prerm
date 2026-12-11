@@ -1,0 +1,17 @@
+#!/bin/sh
+# Remove the autoload on uninstall. The module itself is left to the next
+# reboot rather than force-unloaded while it may be descrambling.
+# An upgrade keeps it: the new package sets it up again. opkg then removes the
+# files of this package, the modules in /tmp that postinst moved away, and
+# fails loudly on a missing one. So put empty ones in their place for it to
+# remove.
+if [ "$1" = upgrade ]; then
+	for k in @MODULES@; do
+		[ -e /tmp/$k ] || : > /tmp/$k
+	done
+	exit 0
+fi
+rm -f /etc/rcS.d/S66dmxcsa /etc/init.d/dmxcsa
+# the module, which postinst moved into place
+rm -f /lib/modules/$(uname -r)/extra/dmxcsa.ko
+exit 0

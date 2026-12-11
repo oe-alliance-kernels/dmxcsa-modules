@@ -49,6 +49,17 @@ jobs:
             BOX=${M#m-}
             N=$(ls "$M" | wc -l)
             KO=$(ls "$M"/*.ko | head -1)
+            # the Neutrino modules carry their build system in front of the box:
+            # ni_<box> for neutrino-images, ddt_<box> for buildsystem-ddt. Only
+            # the NI boxes with opkg get an installer, with NI's own way of
+            # loading; on the others the module is installed by hand
+            case "$BOX" in
+              ddt_*|ni_apollo|ni_shiner|ni_kronos|ni_kronos_v2|ni_nevis)
+                echo "== $BOX  modules=$N  module only =="
+                continue ;;
+              ni_*) ARCH=${BOX#ni_}; DESC="$ARCH (neutrino-images)"; PK=packaging/ni ;;
+              *) ARCH=$BOX; DESC=$BOX; PK=packaging ;;
+            esac
             # a Debian installer for the Dream boxes, its architecture from the module
             case "$BOX" in dm[0-9]*|dreamone|dreamtwo) DEB=true ;; *) DEB=false ;; esac
             case "$(readelf -h "$KO" | sed -n 's/^ *Machine: *//p')" in
@@ -68,12 +79,14 @@ jobs:
 
             # control + maintainer scripts, which learn the module names
             C="c-$BOX"; rm -rf "$C"; mkdir -p "$C"
-            sed -e "s/@VER@/$VER/" -e "s/@BOX@/$BOX/" -e "s/@ARCH@/$BOX/" packaging/control.in > "$C/control"
+            sed -e "s/@VER@/$VER/" -e "s/@BOX@/$DESC/" -e "s/@ARCH@/$ARCH/" packaging/control.in > "$C/control"
             MODS=$(cd "$M" && ls *.ko | tr '\n' ' ' | sed 's/ $//')
-            sed -e "s/@MODULES@/$MODS/" packaging/postinst > "$C/postinst"; chmod 755 "$C/postinst"
-            sed -e "s/@MODULES@/$MODS/" packaging/prerm > "$C/prerm"; chmod 755 "$C/prerm"
+            sed -e "s/@MODULES@/$MODS/" "$PK/postinst" > "$C/postinst"; chmod 755 "$C/postinst"
+            sed -e "s/@MODULES@/$MODS/" "$PK/prerm" > "$C/prerm"; chmod 755 "$C/prerm"
 
             # ---- ipk (opkg); Architecture = box name, matches that box's opkg arch list ----
+            # (on NI the box model without ni_; the file keeps it, as OE has boxes
+            # of the same name)
             W="w-$BOX"; rm -rf "$W"; mkdir -p "$W"
             tar --numeric-owner --owner=0 --group=0 -czf "$W/control.tar.gz" -C "$C" .
             # files only: on an upgrade opkg tries to unlink the folders of the

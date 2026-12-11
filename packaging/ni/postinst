@@ -1,0 +1,54 @@
+#!/bin/sh
+# dmxcsa for the neutrino-images (NI) boxes with opkg. Done the way NI's own
+# dmxcsa package does it: the module in /lib/modules/<kernel>/extra, and
+# /etc/init.d/dmxcsa, started at S66 of runlevel S before the camd and
+# neutrino, which waits for the DVB demux node and loads the module.
+set -e
+# the package brings the modules of the box straight into /tmp (no folder of
+# its own, which opkg would leave behind): move the one whose version magic
+# matches the box's kernel modules into place, drop the rest
+mods="@MODULES@"
+vm() { tr '\0' '\n' < "$1" | sed -n 's/^vermagic=//p' | head -n 1; }
+x=/lib/modules/$(uname -r)
+ref=$(find $x -name '*.ko' ! -name dmxcsa.ko | head -n 1)
+rm -f $x/extra/dmxcsa.ko
+pick=
+for k in $mods; do
+	k=/tmp/$k
+	[ -f $k ] || continue
+	[ -n "$ref" ] && [ "$(vm $k)" != "$(vm $ref)" ] && continue
+	pick=$k
+	break
+done
+if [ -n "$pick" ]; then
+	mkdir -p $x/extra
+	mv $pick $x/extra/dmxcsa.ko
+	chmod 0644 $x/extra/dmxcsa.ko
+fi
+for k in $mods; do
+	rm -f /tmp/$k
+done
+[ -f $x/extra/dmxcsa.ko ] || { echo "dmxcsa: no module for this kernel in the package"; exit 1; }
+depmod -a 2>/dev/null || true
+cat > /etc/init.d/dmxcsa <<'EOS'
+#!/bin/sh
+#
+# Load dmxcsa once the DVB demux is there. The DVB driver comes up at a
+# different point of the boot on each platform (on Vu+ in the background),
+# so wait for its node instead of relying on the load order.
+
+[ "$1" = start ] || exit 0
+
+i=0
+while [ ! -e /dev/dvb/adapter0/demux0 ] && [ $i -lt 30 ]; do
+	sleep 1
+	i=$((i+1))
+done
+
+insmod /lib/modules/$(uname -r)/extra/dmxcsa.ko
+exit 0
+EOS
+chmod 755 /etc/init.d/dmxcsa
+mkdir -p /etc/rcS.d
+ln -sf ../init.d/dmxcsa /etc/rcS.d/S66dmxcsa
+exit 0

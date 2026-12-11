@@ -221,6 +221,67 @@ echo 850 > /sys/module/dmxcsa/parameters/test_cw
 
 Watch the effect in `/proc/dmxcsa`.
 
+### Neutrino receivers
+
+The modules for Neutrino are built against the kernels of its two build
+systems and carry it in front of the box name: `ni_<box>` for
+[neutrino-images](https://github.com/neutrino-images/ni-buildsystem),
+`ddt_<box>` for [buildsystem-ddt](https://github.com/Duckbox-Developers/buildsystem-ddt).
+
+**neutrino-images with opkg** (hd5x, hd6x and Vu+ boxes):
+
+```sh
+opkg install dmxcsa_<version>_ni_<box>.ipk
+```
+
+It sets the module up the way the dmxcsa package of neutrino-images does:
+`/lib/modules/<kernel>/extra/dmxcsa.ko`, loaded by `/etc/init.d/dmxcsa` at
+`S66` once the DVB demux is there. **Reboot** afterwards.
+
+The other Neutrino receivers have no installer. Copy the module of the box to
+`/tmp` (FTP or scp) and set it up by hand:
+
+**neutrino-images, Coolstream** (apollo, shiner, kronos, kronos_v2, nevis):
+
+```sh
+k=/lib/modules/$(uname -r)/extra
+mkdir -p $k
+cp /tmp/dmxcsa-ni_<box>-<kernel>.ko $k/dmxcsa.ko
+cat > /etc/init.d/dmxcsa <<'EOF'
+#!/bin/sh
+[ "$1" = start ] || exit 0
+i=0
+while [ ! -e /dev/dvb/adapter0/demux0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done
+insmod /lib/modules/$(uname -r)/extra/dmxcsa.ko
+EOF
+chmod 755 /etc/init.d/dmxcsa
+ln -sf ../init.d/dmxcsa /etc/rcS.d/S66dmxcsa
+```
+
+**buildsystem-ddt, SH4** (all but ipbox55, ipbox99, ipbox9900 and tf7700):
+`/var/etc/modules.extra` is loaded right after the DVB driver.
+
+```sh
+mkdir -p /var/etc/dmxcsa
+cp /tmp/dmxcsa-ddt_<box>-<kernel>.ko /var/etc/dmxcsa/dmxcsa.ko
+grep -qx /var/etc/dmxcsa/dmxcsa.ko /var/etc/modules.extra 2>/dev/null ||
+	echo /var/etc/dmxcsa/dmxcsa.ko >> /var/etc/modules.extra
+```
+
+**buildsystem-ddt, all others** (ARM and MIPS, ipbox55/99/9900, tf7700): their
+`modules.extra` comes before the DVB driver or not at all, so a line in
+`/etc/init.d/rcS` loads the module just before Neutrino starts. A new image
+brings its own `rcS`, run the last command again then.
+
+```sh
+mkdir -p /var/etc/dmxcsa
+cp /tmp/dmxcsa-ddt_<box>-<kernel>.ko /var/etc/dmxcsa/dmxcsa.ko
+grep -q dmxcsa /etc/init.d/rcS ||
+	sed -i '/^[[:space:]]*until false/i i=0; while [ ! -e /dev/dvb/adapter0/demux0 ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done; insmod /var/etc/dmxcsa/dmxcsa.ko' /etc/init.d/rcS
+```
+
+On the box the module is always called `dmxcsa.ko`. **Reboot** afterwards.
+
 ## What a Release contains
 
 Each release (tagged by its version, e.g. `2.0-preview3`) provides, per receiver:
@@ -230,6 +291,9 @@ Each release (tagged by its version, e.g. `2.0-preview3`) provides, per receiver
 | `dmxcsa-<box>-<kernel version>.ko` | the raw kernel module |
 | `dmxcsa_<version>_<box>.ipk` | opkg installer (module + autoload) |
 | `dmxcsa_<version>_<box>.deb` | Debian installer (selected Dreamboxes) |
+| `dmxcsa-ni_<box>-<kernel version>.ko` | the module for neutrino-images |
+| `dmxcsa_<version>_ni_<box>.ipk` | opkg installer for neutrino-images (boxes with opkg) |
+| `dmxcsa-ddt_<box>-<kernel version>.ko` | the module for buildsystem-ddt |
 
 Each module is built against that receiver's exact kernel, so it matches the
 running kernel's version magic (and, where the kernel uses it, its symbol
