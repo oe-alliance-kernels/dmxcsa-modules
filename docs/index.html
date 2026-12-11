@@ -56,6 +56,9 @@
 		margin: 10px 0;
 	}
 	.box h2 { font-size: 1.1rem; margin: 0 0 6px; }
+	.box h3 { font-size: 0.95rem; margin: 12px 0 4px; color: var(--muted); }
+	.box h2 + h3 { margin-top: 4px; }
+	.box p { margin: 0 0 8px; }
 	.files {
 		display: grid;
 		grid-template-columns: max-content 1fr;
@@ -96,13 +99,26 @@ const list = document.getElementById("list");
 let boxes = [];
 
 // dmxcsa-<box>-<kernel version>[-<variant>].ko, dmxcsa_<version>_<box>.ipk/.deb
-// (kernel-module-dmxcsa_... up to 2.0-preview3); the Neutrino boxes are
-// ni_<box> and ddt_<box>, an NI box of the same name as an OE one stays apart
+// (kernel-module-dmxcsa_... up to 2.0-preview3); the Neutrino files carry
+// their build system in front of the box, ni_<box> and ddt_<box>
 function boxOf(name) {
 	let m = name.match(/^dmxcsa-([^-]+)-.+\.ko$/);
 	if (m) return m[1];
 	m = name.match(/^(?:kernel-module-)?dmxcsa_.+?_((?:ni_)?[^_]+)\.(ipk|deb)$/);
 	return m ? m[1] : null;
+}
+
+// the image a file is for, and its section of a box
+const SYSTEMS = [
+	{ key: "oe", title: "enigma2" },
+	{ key: "ni", title: "Neutrino (neutrino-images)" },
+	{ key: "ddt", title: "Neutrino (buildsystem-ddt)" },
+];
+const README = "https://github.com/" + REPO + "#neutrino-receivers";
+
+function splitBox(raw) {
+	const m = raw.match(/^(ni|ddt)_(.+)$/);
+	return m ? { sys: m[1], name: m[2] } : { sys: "oe", name: raw };
 }
 
 function describe(name, box, modules) {
@@ -132,27 +148,44 @@ function render() {
 		const h = document.createElement("h2");
 		h.textContent = b.name;
 		div.append(h);
-		const files = document.createElement("div");
-		files.className = "files";
-		const modules = b.assets.filter(a => a.name.endsWith(".ko")).length;
-		for (const a of b.assets) {
-			const link = document.createElement("a");
-			link.href = a.browser_download_url;
-			link.textContent = a.name;
-			const note = document.createElement("span");
-			note.textContent = describe(a.name, b.name, modules);
-			files.append(link, note);
-		}
-		div.append(files);
-		const lines = [];
-		for (const a of b.assets) {
-			if (a.name.endsWith(".ipk")) lines.push("opkg install /tmp/" + a.name);
-			if (a.name.endsWith(".deb")) lines.push("dpkg -i /tmp/" + a.name);
-		}
-		if (lines.length) {
-			const code = document.createElement("code");
-			code.textContent = lines.join("\n");
-			div.append(code);
+		// one section per image; a box of enigma2 alone needs no heading
+		const titled = b.parts.length > 1 || b.parts[0].sys !== "oe";
+		for (const p of b.parts) {
+			if (titled) {
+				const h3 = document.createElement("h3");
+				h3.textContent = SYSTEMS.find(s => s.key === p.sys).title;
+				div.append(h3);
+			}
+			const files = document.createElement("div");
+			files.className = "files";
+			const modules = p.assets.filter(a => a.name.endsWith(".ko")).length;
+			for (const a of p.assets) {
+				const link = document.createElement("a");
+				link.href = a.browser_download_url;
+				link.textContent = a.name;
+				const note = document.createElement("span");
+				note.textContent = describe(a.name, p.raw, modules);
+				files.append(link, note);
+			}
+			div.append(files);
+			const lines = [];
+			for (const a of p.assets) {
+				if (a.name.endsWith(".ipk")) lines.push("opkg install /tmp/" + a.name);
+				if (a.name.endsWith(".deb")) lines.push("dpkg -i /tmp/" + a.name);
+			}
+			if (lines.length) {
+				const code = document.createElement("code");
+				code.textContent = lines.join("\n");
+				div.append(code);
+			} else if (p.sys !== "oe") {
+				const hint = document.createElement("p");
+				hint.className = "muted";
+				const link = document.createElement("a");
+				link.href = README;
+				link.textContent = "README";
+				hint.append("No installer: set the module up by hand as the ", link, " describes.");
+				div.append(hint);
+			}
 		}
 		list.append(div);
 	}
@@ -161,18 +194,26 @@ function render() {
 fetch("https://api.github.com/repos/" + REPO + "/releases/latest")
 	.then(r => r.ok ? r.json() : Promise.reject(r.status))
 	.then(rel => {
+		// box name -> image -> files
 		const byBox = new Map();
 		for (const a of rel.assets) {
-			const box = boxOf(a.name);
-			if (!box) continue;
-			if (!byBox.has(box)) byBox.set(box, []);
-			byBox.get(box).push(a);
+			const raw = boxOf(a.name);
+			if (!raw) continue;
+			const { sys, name } = splitBox(raw);
+			if (!byBox.has(name)) byBox.set(name, new Map());
+			const parts = byBox.get(name);
+			if (!parts.has(sys)) parts.set(sys, { sys, raw, assets: [] });
+			parts.get(sys).assets.push(a);
 		}
 		// installer first, then the raw modules
 		const rank = n => n.endsWith(".ipk") ? 0 : n.endsWith(".deb") ? 1 : 2;
-		boxes = [...byBox].map(([name, assets]) => ({
+		const order = s => SYSTEMS.findIndex(x => x.key === s);
+		boxes = [...byBox].map(([name, parts]) => ({
 			name,
-			assets: assets.sort((x, y) => rank(x.name) - rank(y.name) || x.name.localeCompare(y.name))
+			parts: [...parts.values()].sort((x, y) => order(x.sys) - order(y.sys)).map(p => ({
+				...p,
+				assets: p.assets.sort((x, y) => rank(x.name) - rank(y.name) || x.name.localeCompare(y.name))
+			}))
 		})).sort((x, y) => x.name.localeCompare(y.name));
 		document.querySelector("h1").textContent = "dmxcsa modules " + rel.tag_name;
 		render();
