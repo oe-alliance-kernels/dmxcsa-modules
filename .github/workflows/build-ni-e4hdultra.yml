@@ -1,0 +1,65 @@
+name: Build NI dmxcsa module (AXAS E4HD Ultra)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "src/**"
+      - "recipes/neutrino/ni/dmxcsa.mk"
+      - "scripts/build-neutrino.sh"
+      - ".github/workflows/build-ni-e4hdultra.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+    steps:
+      - name: Check out dmxcsa source
+        uses: actions/checkout@v4
+        with:
+          path: dmxcsa-modules
+
+      - name: Check out NI buildsystem
+        uses: actions/checkout@v4
+        with:
+          repository: thc08/ni-buildsystem
+          ref: github-actions-dmxcsa-e4hdultra
+          path: ni-buildsystem
+
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential bc bison flex gawk git libncurses-dev \
+            libssl-dev python3 python3-dev rsync unzip wget curl \
+            xz-utils cpio file help2man texinfo
+
+      - name: Use this fork's source-build recipe
+        run: |
+          install -D dmxcsa-modules/recipes/neutrino/ni/dmxcsa.mk \
+            ni-buildsystem/package/dmxcsa/dmxcsa.mk
+
+      - name: Build only dmxcsa.ko for e4hdultra
+        env:
+          SYSTEM: ni
+          BSDIR: ${{ github.workspace }}/ni-buildsystem
+          OUT: ${{ github.workspace }}/output
+          BOXES: e4hdultra
+        run: |
+          cd ni-buildsystem
+          ../dmxcsa-modules/scripts/build-neutrino.sh
+
+      - name: Upload module and build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dmxcsa-ni-e4hdultra-kernel-4.10.12
+          path: |
+            output/dmxcsa-ni_e4hdultra-4.10.12.ko
+            output/results.tsv
+            output/log/e4hdultra.log
+          if-no-files-found: warn
+          retention-days: 30
