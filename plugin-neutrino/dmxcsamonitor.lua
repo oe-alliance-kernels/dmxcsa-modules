@@ -2,7 +2,7 @@
 -- Port of the Enigma2 plugin by keggy6893 (plugin/monitor.py), same layout,
 -- same images, same evaluation. Prototype.
 
-local VERSION = "1.0.6"
+local VERSION = "1.0.7"
 local INTERVAL = 1.0 -- seconds between two readings
 
 local PROC = "/proc/dmxcsa"
