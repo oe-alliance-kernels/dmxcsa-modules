@@ -1,0 +1,240 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: DmxcsaMonitor\n"
+"POT-Creation-Date: \n"
+"PO-Revision-Date: \n"
+"Last-Translator: audi06_19 <info@dreamosat-forum.com>\n"
+"Language-Team: \n"
+"Language: tr\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"X-Generator: Poedit 3.10\n"
+
+msgid "dmxcsa Monitor"
+msgstr "dmxcsa İzleyici"
+
+msgid "Live status of the dmxcsa module"
+msgstr "dmxcsa modülünün canlı durumu"
+
+msgid "not available"
+msgstr "mevcut değil"
+
+msgid "none"
+msgstr "yok"
+
+msgid "Late CWs"
+msgstr "Geciken CW'ler"
+
+msgid "Wrong CWs"
+msgstr "Hatalı CW'ler"
+
+msgid "Dropouts"
+msgstr "Kesintiler"
+
+msgid "NOT LOADED"
+msgstr "YÜKLENMEDİ"
+
+msgid "DISABLED"
+msgstr "DEVRE DIŞI"
+
+msgid "NOT ACTIVE"
+msgstr "ETKİN DEĞİL"
+
+msgid "DISTURBANCE"
+msgstr "PARAZİT / BOZULMA"
+
+msgid "NO ERRORS"
+msgstr "HATA YOK"
+
+msgid "UP/DOWN scroll"
+msgstr "YUKARI/AŞAĞI kaydır"
+
+msgid "OK/EXIT close"
+msgstr "OK/EXIT kapat"
+
+msgid "by %s"
+msgstr "geliştiren: %s"
+
+msgid "Close"
+msgstr "Kapat"
+
+msgid "Details"
+msgstr "Ayrıntılar"
+
+msgid "Events"
+msgstr "Olaylar"
+
+msgid "dmxcsa is not loaded"
+msgstr "dmxcsa yüklü değil"
+
+msgid "off"
+msgstr "kapalı"
+
+msgid "ready"
+msgstr "hazır"
+
+msgid "Decoder"
+msgstr "Dekoder"
+
+msgid "packets without CW"
+msgstr "CW içermeyen paketler"
+
+msgid "write errors"
+msgstr "yazma hataları"
+
+msgid "CWs"
+msgstr "CW'ler"
+
+msgid "ACTIVE"
+msgstr "ETKİN"
+
+msgid "READY"
+msgstr "HAZIR"
+
+msgid "0 scrambled packets"
+msgstr "0 şifreli paket"
+
+msgid "disturbance now"
+msgstr "şu an bozulma var"
+
+msgid "in total"
+msgstr "toplamda"
+
+msgid "automatic"
+msgstr "otomatik"
+
+msgid "fixed"
+msgstr "sabit"
+
+msgid "Automatic"
+msgstr "Otomatik"
+
+msgid "Off"
+msgstr "Kapalı"
+
+msgid "descrambled"
+msgstr "şifresi çözüldü"
+
+msgid "RAM %s free"
+msgstr "%s boş RAM"
+
+msgid "dmxcsa is not loaded."
+msgstr "dmxcsa yüklü değil."
+
+msgid "Live descrambling"
+msgstr "Canlı şifre çözme"
+
+msgid "LAST %d SECONDS"
+msgstr "SON %d SANİYE"
+
+msgid "WARNING"
+msgstr "UYARI"
+
+msgid "Settings"
+msgstr "Ayarlar"
+
+msgid "dmxcsa Settings"
+msgstr "dmxcsa Ayarları"
+
+msgid "Save"
+msgstr "Kaydet"
+
+msgid "Cancel"
+msgstr "İptal"
+
+msgid "Disabled"
+msgstr "Devre dışı"
+
+msgid "%d ms"
+msgstr "%d ms"
+
+msgid "UP/DOWN select"
+msgstr "YUKARI/AŞAĞI seç"
+
+msgid "LEFT/RIGHT change"
+msgstr "SOL/SAĞ değiştir"
+
+msgid "Enable dmxcsa"
+msgstr "dmxcsa'yı etkinleştir"
+
+msgid "Switches the software descrambling of CSA-ALT channels on or off. Takes effect with the next channel switch."
+msgstr "CSA-ALT kanallarının yazılımsal şifre çözümünü açar veya kapatır. Bir sonraki kanal geçişinde etkinleşir."
+
+msgid "CW delay compensation"
+msgstr "CW gecikme telafisi"
+
+msgid "Compensates for CWs that arrive too late by delaying playback. 'Automatic' starts at a tenth of a second and raises the delay when a CW came too late, up to six seconds. A fixed value is the starting value instead and is raised in the same way when needed. Takes effect with the next channel switch."
+msgstr "Çok geç ulaşan CW'leri oynatmayı geciktirerek telafi eder. 'Otomatik' seçeneği saniyenin onda biri ile başlar ve bir CW çok geç geldiğinde gecikmeyi altı saniyeye kadar artırır. Sabit bir değer ise başlangıç değeri olarak alınır ve gerektiğinde aynı şekilde artırılır. Bir sonraki kanal geçişinde etkinleşir."
+
+msgid "Decoder start delay"
+msgstr "Dekoder başlangıç gecikmesi"
+
+msgid "Select the delay to buffer descrambled data before starting playback. This can reduce AC3 audio dropouts by ensuring enough data is available when the decoder starts. Higher values are more stable but increase channel switch time."
+msgstr "Oynatmaya başlamadan önce şifresi çözülmüş verilerin arabelleğe alınma gecikmesini seçin. Bu, dekoder başladığında yeterli verinin hazır olmasını sağlayarak AC3 ses kesintilerini azaltabilir. Daha yüksek değerler daha kararlıdır ancak kanal geçiş süresini uzatır."
+
+msgid "Show CW notifications"
+msgstr "CW bildirimlerini göster"
+
+msgid "Shows a short message on screen when a CW arrives too late or does not open the channel. The details are always written to the debug log."
+msgstr "Bir CW çok geç ulaştığında veya kanalı açmadığında ekranda kısa bir mesaj gösterir. Ayrıntılar her zaman hata ayıklama günlüğüne (debug log) yazılır."
+
+msgid "Yes"
+msgstr "Evet"
+
+msgid "No"
+msgstr "Hayır"
+
+msgid "% descrambled"
+msgstr "% şifresi çözüldü"
+
+msgid "Video/Audio"
+msgstr "Görüntü/Ses"
+
+msgid "BITRATE"
+msgstr "BİT HIZI"
+
+msgid "PACKETS/S"
+msgstr "PAKET/SN"
+
+msgid "DATA"
+msgstr "VERİ"
+
+msgid "TOTAL PACKETS"
+msgstr "TOPLAM PAKET"
+
+msgid "ERRORS"
+msgstr "HATALAR"
+
+msgid "DELAY"
+msgstr "GECİKME"
+
+msgid "no data"
+msgstr "veri yok"
+
+msgid "ok"
+msgstr "tamam"
+
+msgid "warning"
+msgstr "uyarı"
+
+msgid "disturbance"
+msgstr "bozulma"
+
+msgid "Test: next CW"
+msgstr "Test: sonraki CW"
+
+msgid "%d ms late"
+msgstr "%d ms gecikmeli"
+
+msgid "The next CW arrives late or wrong (BAD) once. Yellow starts the test, the monitor shows the effect."
+msgstr "Bir sonraki CW tek seferlik olarak geç veya hatalı (BAD) gelir. Sarı tuş testi başlatır, izleyici ise etkisini gösterir."
+
+msgid "Start test"
+msgstr "Testi başlat"
+
+msgid "Test: next CW will be wrong ..."
+msgstr "Test: sonraki CW hatalı gelecek ..."
+
+msgid "Test: next CW comes %s ms late ..."
+msgstr "Test: sonraki CW %s ms gecikmeli gelecek ..."
