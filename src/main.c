@@ -153,6 +153,16 @@ static struct workqueue_struct *old_long_wq;
 #define PARAM_GET_INT		param_get_int
 #endif
 
+#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 7, 0)
+/* before 3.7: a work already waiting is queued anew instead of moved */
+static bool mod_delayed_work(struct workqueue_struct *wq, struct delayed_work *dw,
+			     unsigned long delay)
+{
+	cancel_delayed_work(dw);
+	return queue_delayed_work(wq, dw, delay);
+}
+#endif
+
 /*
  * Before 2.6.36 the dvb nodes have the old ioctl, called under the big kernel
  * lock. An unlocked_ioctl beside it is called first, so the hooks go there as
@@ -2045,6 +2055,34 @@ static unsigned int pace_blocks;
  * path on it, so that a picture and a sound read from that node stay
  * together. It is set when the first path on the node starts.
  */
+/*
+ * Where the decoder's stream goes out steady, see feed_steady, a word that
+ * comes late leaves the decoders without data until it is there. Their clock
+ * runs on meanwhile, and the sound decoder of a passthrough comes back a frame
+ * or so off and goes on skipping frames until it is started again. So the
+ * decoders the node feeds are paused while the word is waited for, through
+ * their owner's files as a pause of the owner's would be, and go on once they
+ * have stood exactly as long as the delay was raised by: the raise is then
+ * time they stood, not data they missed. Only once the period did change and
+ * the word in force does not open it: a wait that ends with the one in force
+ * going on, or in stray packets, raises nothing and must not leave the clock
+ * behind. A wait longer than a raise can still take up ends no raise: they go
+ * on as soon as it is that long. One that ends in a skip starts the decoder
+ * over at the next word anyway.
+ */
+#define HOLD_GRACE_MS	50		/* for the raise, taken after the word came */
+#define HOLD_SLEEP_US	20000		/* the last of it slept, finer than a tick */
+
+struct pbhold {
+	struct delayed_work dw;
+	bool armed;			/* from a word sure to be missing until they go on */
+	bool tried;			/* paused what played */
+	unsigned int which;		/* paused: video ids in bits 0-3, sound 4-7 */
+	u64 since, ended;		/* when they were paused, the wait's end */
+	int ms;				/* raised by meanwhile */
+	int room;			/* what a raise can still take up */
+};
+
 struct pbwait {
 	bool file;			/* for a file or the network, see path_plays() */
 	u8 *buf;			/* taken off the line, not to go out yet */
@@ -2077,6 +2115,7 @@ struct pbpath {
 	struct engine *eng[MAX_SLOTS];
 	struct stm_mark mark;		/* sh4 only, see stm_pti_mark() */
 	struct pbwait wait;		/* for a word that is late, see path_gate() */
+	struct pbhold hold;		/* its decoders paused meanwhile, see hold_fn() */
 };
 
 struct nodedelay {
@@ -2097,6 +2136,130 @@ static struct pbpath *live_of(int node)
 	struct dpath *dp = path_of(node);
 
 	return dp ? dp->live : NULL;
+}
+
+/* one decoder paused or going on through its owner's file; not one its owner
+ * paused or that we stopped */
+static long hold_one(bool video, int id, bool on)
+{
+	struct avdev *a = NULL;
+	struct file *f = NULL;
+	unsigned long flags;
+	long r;
+	int i;
+
+	for (i = 0; i < nav; i++)
+		if (av[i].video == video && av[i].id == id)
+			a = &av[i];
+	if (!a)
+		return -ENODEV;
+	spin_lock_irqsave(&avlock, flags);
+	if (a->owner && a->playing && !a->frozen && !a->held && file_get_live(a->owner))
+		f = a->owner;
+	spin_unlock_irqrestore(&avlock, flags);
+	if (!f)
+		return -ENODEV;
+	down_read(&av_sem);
+	if (video)
+		r = a->orig(f, on ? VIDEO_FREEZE : VIDEO_CONTINUE, 0);
+	else
+		r = a->orig(f, on ? AUDIO_PAUSE : AUDIO_CONTINUE, 0);
+	up_read(&av_sem);
+	fput(f);
+	return r;
+}
+
+/* pausing: the node's decoders, the picture first; going on: those in which */
+static unsigned int hold_decoders(int node, unsigned int which, bool on)
+{
+	unsigned int done = 0;
+	int i;
+
+	for (i = 0; on && i < MAX_DEC; i++) {
+		int type = READ_ONCE(dec[i].par.pes_type), kind = type % 5, id = type / 5;
+
+		if (READ_ONCE(dec[i].f) && dec[i].node == node && !dec[i].gone &&
+		    kind <= 1 && id <= 3)
+			which |= 1U << (id + (kind == 1 ? 0 : 4));
+	}
+	for (i = 0; i < 8; i++)
+		if ((which & 1U << i) && !hold_one(i < 4, i & 3, on))
+			done |= 1U << i;
+	return done;
+}
+
+static void hold_fn(struct work_struct *work)
+{
+	struct pbhold *h = container_of(to_delayed_work(work), struct pbhold, dw);
+	struct pbpath *p = container_of(h, struct pbpath, hold);
+	u64 now = ktime_get_ns(), until, cap;
+	int ms;
+
+	if (!READ_ONCE(h->armed))
+		return;
+	smp_rmb();
+	cap = h->since + (u64)h->room * NSEC_PER_MSEC;
+	if (READ_ONCE(p->wait.on) && now < cap) {
+		if (!h->tried) {
+			h->which = hold_decoders(p->node, 0, true);
+			h->tried = true;
+		}
+		queue_delayed_work(system_long_wq, &h->dw,
+				   usecs_to_jiffies(div_u64(cap - now, NSEC_PER_USEC)) + 1);
+		return;
+	}
+	ms = READ_ONCE(h->ms);
+	if (!READ_ONCE(p->wait.on)) {
+		until = ms ? h->since + (u64)ms * NSEC_PER_MSEC :
+			(READ_ONCE(h->ended) ?: now) + (u64)HOLD_GRACE_MS * NSEC_PER_MSEC;
+		if (now < until && until - now > (u64)HOLD_SLEEP_US * NSEC_PER_USEC) {
+			queue_delayed_work(system_long_wq, &h->dw,
+					   usecs_to_jiffies(div_u64(until - now, NSEC_PER_USEC) - HOLD_SLEEP_US));
+			return;
+		}
+		if (now < until)
+			usleep_range(div_u64(until - now, NSEC_PER_USEC),
+				     div_u64(until - now, NSEC_PER_USEC) + 200);
+	}
+	if (h->which) {
+		hold_decoders(p->node, h->which, false);
+		say("demux%d: decoders stood %llu ms for a raise by %d ms", p->node,
+		    div_u64(ktime_get_ns() - h->since, NSEC_PER_MSEC), ms);
+	}
+	h->which = 0;
+	h->tried = false;
+	WRITE_ONCE(h->armed, false);
+}
+
+/* the word waited for is missing: the period did change without it */
+static void hold_arm(struct pbpath *p)
+{
+	struct pbhold *h = &p->hold;
+
+	if (!p->steady || !nd[p->node].automatic || READ_ONCE(h->armed) ||
+	    nd[p->node].ms >= MAX_DELAY_MS)
+		return;
+	h->since = ktime_get_ns();
+	h->ended = 0;
+	h->ms = 0;
+	h->room = MAX_DELAY_MS - nd[p->node].ms;
+	smp_wmb();
+	WRITE_ONCE(h->armed, true);
+	mod_delayed_work(system_long_wq, &h->dw, 0);
+}
+
+/* the wait is over, or the delay was raised for it */
+static void hold_kick(struct pbpath *p, int raised)
+{
+	struct pbhold *h = &p->hold;
+
+	if (!p->steady || !READ_ONCE(h->armed))
+		return;
+	if (raised)
+		WRITE_ONCE(h->ms, h->ms + raised);
+	else
+		WRITE_ONCE(h->ended, ktime_get_ns());
+	mod_delayed_work(system_long_wq, &h->dw, 0);
 }
 
 static struct pbpath *path_new(int node, bool decoder)
@@ -2128,6 +2291,8 @@ static struct pbpath *path_new(int node, bool decoder)
 	else
 		p->delayed = true;
 	p->steady = decoder && p->delayed && steady_wanted() && !line_init(&p->out, AUTO_START_MS);
+	if (p->steady)
+		INIT_DELAYED_WORK(&p->hold.dw, hold_fn);
 	return p;
 }
 
@@ -2137,6 +2302,11 @@ static void path_free(struct pbpath *p)
 
 	if (!p)
 		return;
+	if (p->steady) {
+		cancel_delayed_work_sync(&p->hold.dw);
+		if (p->hold.which)
+			hold_decoders(p->node, p->hold.which, false);
+	}
 	for (i = 0; i < MAX_SLOTS; i++)
 		engine_free(p->eng[i]);
 	vfree(p->pace.buf);
@@ -2228,6 +2398,7 @@ static void node_late(int node, int late, int parity, const u8 *cw)
 	if (live_of(node)) {
 		live_of(node)->shift_pending += want - was;
 		live_of(node)->clock_owed_ms += want - was;
+		hold_kick(live_of(node), want - was);
 		/* the late word broke the picture and the sound anyway: the
 		 * decoder's prebuffer, which the gap used up, is laid in again
 		 * in the same go */
@@ -5003,6 +5174,7 @@ static void wait_over(struct pbpath *p, const char *why)
 	int ms = (int)div_u64(now_ns() - w->since, NSEC_PER_MSEC);
 
 	w->on = false;
+	hold_kick(p, 0);
 	if (!w->file)
 		p->line.held_ms = 0;
 	if (ms < WAIT_TELL_MS)
@@ -5152,6 +5324,8 @@ static size_t path_gate(struct pbpath *p, const u8 *data, size_t len, u64 arrive
 		wait_over(p, "stray packets, not a new period");
 		return len;
 	}
+	if (w->look.done)
+		hold_arm(p);
 	if (now_ns() - arrived_ns < (u64)MAX_DELAY_MS * NSEC_PER_MSEC)
 		return 0;
 	wait_over(p, "it did not come");
@@ -7510,16 +7684,6 @@ static int fcc_release_hook(struct inode *ino, struct file *f)
  */
 static void fcc_work_fn(struct work_struct *w);
 static DECLARE_DELAYED_WORK(fcc_dwork, fcc_work_fn);
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(3, 7, 0)
-/* before 3.7: a work already waiting is queued anew instead of moved */
-static bool mod_delayed_work(struct workqueue_struct *wq, struct delayed_work *dw,
-			     unsigned long delay)
-{
-	cancel_delayed_work(dw);
-	return queue_delayed_work(wq, dw, delay);
-}
-#endif
 
 static void fcc_kick(void)
 {
