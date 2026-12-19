@@ -2202,15 +2202,15 @@ static u16 node_sid(int node)
 	return sid;
 }
 
-static void secf_set(struct file *f, int pid);
+static void secf_set(struct file *f, int pid, int node, u8 table);
 
 /* see secf_set() */
-static void secf_note(struct file *f, int pid)
+static void secf_note(struct file *f, int pid, int node, u8 table)
 {
 	unsigned long flags;
 
 	spin_lock_irqsave(&pmtlock, flags);
-	secf_set(f, pid);
+	secf_set(f, pid, node, table);
 	spin_unlock_irqrestore(&pmtlock, flags);
 }
 
@@ -2297,28 +2297,38 @@ static bool pmtc_older(const struct pmtc *a, const struct pmtc *b)
 /* the transport stream a node is tuned to: 0x10000 | its id, 0 = not seen */
 static u32 nd_tsid[MAX_NODES], nd_onid[MAX_NODES];
 
-/* the section filters others set on the pat, sdt and eit pids, the only
+/*
+ * The section filters others set on the pat, sdt and eit pids, the only
  * reads ts_read() looks at: any other read may be a stream whose bytes look
- * like a table now and then */
-#define MAX_SECF	16
+ * like a table now and then. And those on ecms (tables 0x80, 0x81): the
+ * softcam reads the ecms of the one ca system it descrambles with, so of a
+ * service's ecm pids the one with a filter is the one in use.
+ */
+#define MAX_SECF	48
 static struct {
 	struct file *f;
 	u16 pid;
+	s8 node;
+	bool ecm;
 } secf[MAX_SECF];
 
 /* a filter set on a file (pid >= 0) or gone (-1); under pmtlock */
-static void secf_set(struct file *f, int pid)
+static void secf_set(struct file *f, int pid, int node, u8 table)
 {
+	bool ecm = (table & 0xf0) == 0x80 && pid > 0x1f;
 	int i, free = -1;
 
-	if (pid != 0x00 && pid != 0x11 && pid != 0x12)
+	if (pid != 0x00 && pid != 0x11 && pid != 0x12 && !ecm)
 		pid = -1;
 	for (i = 0; i < MAX_SECF; i++) {
 		if (secf[i].f == f) {
-			if (pid < 0)
+			if (pid < 0) {
 				WRITE_ONCE(secf[i].f, NULL);
-			else
+			} else {
 				secf[i].pid = pid;
+				secf[i].node = node;
+				secf[i].ecm = ecm;
+			}
 			return;
 		}
 		if (!secf[i].f && free < 0)
@@ -2326,19 +2336,32 @@ static void secf_set(struct file *f, int pid)
 	}
 	if (pid >= 0 && free >= 0) {
 		secf[free].pid = pid;
+		secf[free].node = node;
+		secf[free].ecm = ecm;
 		WRITE_ONCE(secf[free].f, f);
 	}
 }
 
-/* the pid of a file's filter there, -1 = none of those */
+/* the pid of a file's filter on a pat, sdt or eit, -1 = none of those */
 static int secf_pid(struct file *f)
 {
 	int i;
 
 	for (i = 0; i < MAX_SECF; i++)
 		if (READ_ONCE(secf[i].f) == f)
-			return secf[i].pid;
+			return secf[i].ecm ? -1 : secf[i].pid;
 	return -1;
+}
+
+/* whether the ecms of a pid are read on a node; under pmtlock */
+static bool secf_ecm(int node, u16 pid)
+{
+	int i;
+
+	for (i = 0; i < MAX_SECF; i++)
+		if (secf[i].f && secf[i].ecm && secf[i].node == node && secf[i].pid == pid)
+			return true;
+	return false;
 }
 
 /*
@@ -2495,8 +2518,9 @@ static u16 pid_sid(int node, int pid)
 	return sid;
 }
 
-/* the ca system and ecm pid pairs of a service's last pmt on a node, as
- * outputs_show() lists them, "" = none known */
+/* the ca system and ecm pid pair a service's last pmt on a node names and
+ * whose ecms are read, as outputs_show() lists it, "" = none known; a second
+ * one only while the softcam tries several */
 static int sid_ecm(char *b, size_t size, int node, u16 sid, const char *sep, bool *found)
 {
 	unsigned long flags;
@@ -2515,8 +2539,9 @@ static int sid_ecm(char *b, size_t size, int node, u16 sid, const char *sep, boo
 	if (found)
 		*found = i < MAX_PMTF;
 	for (j = 0; i < MAX_PMTF && j < pmtc[i].nca; j++)
-		len += scnprintf(b + len, size - len, "%s%04X:%04X", j ? sep : "",
-				 pmtc[i].ca[j] >> 16, pmtc[i].ca[j] & 0x1fff);
+		if (secf_ecm(node, pmtc[i].ca[j] & 0x1fff))
+			len += scnprintf(b + len, size - len, "%s%04X:%04X", len ? sep : "",
+					 pmtc[i].ca[j] >> 16, pmtc[i].ca[j] & 0x1fff);
 	spin_unlock_irqrestore(&pmtlock, flags);
 	return len;
 }
@@ -7057,7 +7082,11 @@ static void sid_note(struct file *f, unsigned long arg)
 		pmtf_note(f, -1, -2, false, false);
 		return;
 	}
-	secf_note(f, p.pid);
+	secf_note(f, p.pid, node, p.filter.filter[0]);
+	if (debug > 1)
+		pr_info("dmxcsa: demux%d: section filter pid %04X table %02X/%02X%s (%s)\n",
+			node, p.pid, p.filter.filter[0], p.filter.mask[0],
+			p.flags & DMX_ONESHOT ? " once" : "", current->comm);
 	if (p.filter.filter[0] != 0x02 || p.filter.mask[0] != 0xff ||
 	    p.filter.mask[1] != 0xff || p.filter.mask[2] != 0xff) {
 		pmtf_note(f, -1, -2, false, false);
@@ -7085,7 +7114,7 @@ static void pes_note(struct file *f, unsigned int cmd, unsigned long arg, int ol
 	switch (cmd) {
 	case DMX_SET_PES_FILTER:
 		pmtf_note(f, -1, -2, false, false);
-		secf_note(f, -1);
+		secf_note(f, -1, 0, 0);
 		if (!copy_from_user(&p, (void __user *)arg, sizeof(p)))
 			pid = p.pid;
 		pes_set(f, pid);
@@ -7524,7 +7553,7 @@ static int dmx_release_hook(struct inode *ino, struct file *f)
 	rnode = tap_as_recording ? rdr_node(f) : -1;
 	user_drop(f);
 	pmtf_note(f, -1, -2, false, false);
-	secf_note(f, -1);
+	secf_note(f, -1, 0, 0);
 	rdr_track(f, false);
 	shr_note(f, -1, -1, false, false);
 	if (dec_find(f)) {
@@ -9091,9 +9120,10 @@ static void video_text(char *out, size_t size)
  *           recording, timeshift or stream
  *   dec     the decoders it feeds
  *   decsid  the service of each decoder, as dec= lists them
- *   ecm     ca system:ecm pid pairs from the pmt, / between them; a group per
- *           decoder as dec= lists them, for a reader one for its service;
- *           an empty group = none known
+ *   ecm     ca system:ecm pid from the pmt whose ecms are read, the one in
+ *           use; / between them while the softcam tries several. A group
+ *           per decoder as dec= lists them, for a reader one for its
+ *           service; an empty group = none known
  *   even, odd       control words taken
  *   delay, auto     the delay line in ms, and whether it grows by itself
  *   video, fps      that decoder's picture as its driver files tell
@@ -9646,8 +9676,8 @@ static void show_ts(struct seq_file *m, const char *name, u32 id)
 		seq_printf(m, "%s -       ", name);
 }
 
-/* the service of each decoder, its transport stream and the ca systems its
- * pmt names; under the lock */
+/* the service of each decoder, its transport stream and the ca system in
+ * use; under the lock */
 static void show_sids(struct seq_file *m)
 {
 	bool first = true;
