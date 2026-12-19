@@ -451,6 +451,8 @@ int engine_slot(const struct engine *e);
 bool dmxcsa_peek_pts(const struct slot *s, const u8 *pkt, u64 *pts);
 /* the parity of the word the last shortfall was measured on */
 int engine_late_parity(const struct engine *e);
+/* the parity the output is in, -1 = none yet or nothing descrambled */
+int engine_parity(const struct engine *e);
 /* the word in force for a parity */
 void engine_cw(const struct engine *e, int parity, u8 *cw);
 

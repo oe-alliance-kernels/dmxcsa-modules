@@ -9144,6 +9144,7 @@ struct pathline {
 	bool automatic;
 	u32 tsid, onid;			/* see ts_read() */
 	int fe;				/* the tuner feeding the node, -1 = none known */
+	int key;			/* parity the output is in, -1 = none */
 };
 
 #define PATHLINES	(MAX_PATHS + MAX_RDR)
@@ -9257,8 +9258,12 @@ static void pathline_fill(struct pathline *l, struct pbpath *p, u64 now)
 
 	l->node = p->node;
 	l->sid = node_sid(p->node);
-	for (i = 0; i < MAX_SLOTS; i++)
+	l->key = -1;
+	for (i = 0; i < MAX_SLOTS; i++) {
 		engine_count_add(p->eng[i], &l->c);
+		if (l->key < 0)
+			l->key = engine_parity(p->eng[i]);
+	}
 	l->bytes = p->bytes;
 	l->werrs = p->werrs;
 	l->dropped = p->delayed ? p->line.dropped : 0;
@@ -9396,8 +9401,10 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 		if (len == mark)
 			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
 		len += scnprintf(buf + len, PAGE_SIZE - len,
-				 " even=%llu odd=%llu delay=%d auto=%d video=",
-				 l->c.cw[0], l->c.cw[1], l->delay, l->automatic);
+				 " even=%llu odd=%llu key=%s delay=%d auto=%d video=",
+				 l->c.cw[0], l->c.cw[1],
+				 l->key < 0 ? "-" : l->key ? "odd" : "even",
+				 l->delay, l->automatic);
 		if (first >= 0)
 			len += path_video(buf + len, PAGE_SIZE - len, first, &fps);
 		else

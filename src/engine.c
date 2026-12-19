@@ -304,6 +304,11 @@ int engine_slot(const struct engine *e)
 	return e->slot;
 }
 
+int engine_parity(const struct engine *e)
+{
+	return e && e->n.descrambled ? READ_ONCE(e->cur_parity) : -1;
+}
+
 int engine_late_parity(const struct engine *e)
 {
 	return e->late_parity;
