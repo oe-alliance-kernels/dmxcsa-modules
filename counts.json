@@ -1,0 +1,94 @@
+{
+  "total": {
+    "ipk": 68251,
+    "deb": 2842,
+    "ko": 31446,
+    "plugin": 57
+  },
+  "releases": [
+    {
+      "tag": "2.2.0-next1",
+      "ipk": 523,
+      "deb": 13,
+      "ko": 40,
+      "plugin": 0
+    },
+    {
+      "tag": "2.1.0",
+      "ipk": 7185,
+      "deb": 270,
+      "ko": 969,
+      "plugin": 0
+    },
+    {
+      "tag": "2.1.0-next2",
+      "ipk": 8095,
+      "deb": 97,
+      "ko": 198,
+      "plugin": 0
+    },
+    {
+      "tag": "2.1.0-next1",
+      "ipk": 8927,
+      "deb": 187,
+      "ko": 426,
+      "plugin": 0
+    },
+    {
+      "tag": "2.0.2",
+      "ipk": 12465,
+      "deb": 512,
+      "ko": 4420,
+      "plugin": 41
+    },
+    {
+      "tag": "2.0.1",
+      "ipk": 11900,
+      "deb": 213,
+      "ko": 2276,
+      "plugin": 16
+    },
+    {
+      "tag": "2.0.0",
+      "ipk": 13349,
+      "deb": 277,
+      "ko": 4361,
+      "plugin": 0
+    },
+    {
+      "tag": "2.0-preview5",
+      "ipk": 626,
+      "deb": 162,
+      "ko": 5742,
+      "plugin": 0
+    },
+    {
+      "tag": "2.0-preview4",
+      "ipk": 1859,
+      "deb": 537,
+      "ko": 3318,
+      "plugin": 0
+    },
+    {
+      "tag": "2.0-preview3",
+      "ipk": 824,
+      "deb": 238,
+      "ko": 2908,
+      "plugin": 0
+    },
+    {
+      "tag": "2.0-preview2",
+      "ipk": 556,
+      "deb": 73,
+      "ko": 3710,
+      "plugin": 0
+    },
+    {
+      "tag": "2.0-preview1",
+      "ipk": 1942,
+      "deb": 263,
+      "ko": 3078,
+      "plugin": 0
+    }
+  ]
+}
