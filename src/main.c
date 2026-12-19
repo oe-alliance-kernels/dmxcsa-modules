@@ -989,6 +989,15 @@ struct rdrf {
 };
 
 static struct rdrf rdr[MAX_RDR];
+
+/* a reader's pids, taken for its service and kind to be worked out without the
+ * module lock, which the workers want */
+struct rdrsnap {
+	int node;
+	int npid;
+	u16 pid[MAX_TAP];
+};
+
 static DEFINE_SPINLOCK(rdrlock);
 static u8 *rbuf;		/* their data while we work on it; under lock */
 static u8 *cbuf;		/* what of it goes on to our decoder; under lock */
@@ -7098,7 +7107,9 @@ static void rdr_tap_again(int node)
 	}
 }
 
-/* before the call: a pid added is the reader's from now on */
+/* before the call: a pid added is the reader's from now on. Kept on every box,
+ * paths and /proc tell its service by them; only a tap set up as a recording
+ * gives them up. */
 static void rdr_pids_before(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	struct dmx_pes_filter_params p;
@@ -7106,7 +7117,7 @@ static void rdr_pids_before(struct file *f, unsigned int cmd, unsigned long arg)
 	u16 pid;
 	int node = node_of(f);
 
-	if (!tap_as_recording || node < 0)
+	if (node < 0)
 		return;
 	if (cmd == DMX_SET_PES_FILTER) {
 		if (copy_from_user(&p, (void __user *)arg, sizeof(p)))
@@ -7119,6 +7130,13 @@ static void rdr_pids_before(struct file *f, unsigned int cmd, unsigned long arg)
 		if (rdr_node(f) < 0 || copy_from_user(&pid, (void __user *)arg, sizeof(pid)))
 			return;
 	} else {
+		return;
+	}
+	/* only the tap needs the module lock; the list alone is rdrlock's */
+	if (!tap_as_recording) {
+		if (cmd == DMX_SET_PES_FILTER)
+			rdr_pids_clear(f);
+		rdr_pid_set(f, pid, true);
 		return;
 	}
 	mutex_lock(&lock);
@@ -7136,26 +7154,32 @@ static void rdr_pids_after(struct file *f, unsigned int cmd, unsigned long arg, 
 {
 	u16 pid;
 	int node = node_of(f);
+	bool again = false;
 
-	if (!tap_as_recording || node < 0 || rdr_node(f) < 0)
+	bool tap = tap_as_recording;
+
+	if (node < 0 || rdr_node(f) < 0)
 		return;
-	mutex_lock(&lock);
+	if (tap)
+		mutex_lock(&lock);
 	if (cmd == DMX_SET_PES_FILTER) {
 		/* the pids it had before */
-		rdr_tap_again(node);
+		again = true;
 	} else if (cmd == DMX_ADD_PID && ret) {
-		if (!copy_from_user(&pid, (void __user *)arg, sizeof(pid)) &&
-		    rdr_pid_set(f, pid, false))
-			rdr_tap_again(node);
+		again = !copy_from_user(&pid, (void __user *)arg, sizeof(pid)) &&
+			rdr_pid_set(f, pid, false);
 	} else if (cmd == DMX_REMOVE_PID) {
-		if (!copy_from_user(&pid, (void __user *)arg, sizeof(pid)) &&
-		    rdr_pid_set(f, pid, false))
-			rdr_tap_again(node);
+		again = !copy_from_user(&pid, (void __user *)arg, sizeof(pid)) &&
+			rdr_pid_set(f, pid, false);
 	} else if (cmd == DMX_SET_FILTER) {
 		rdr_pids_clear(f);
-		rdr_tap_again(node);
+		again = true;
 	}
-	mutex_unlock(&lock);
+	if (tap) {
+		if (again)
+			rdr_tap_again(node);
+		mutex_unlock(&lock);
+	}
 }
 
 
@@ -8935,6 +8959,7 @@ struct pathline {
 	unsigned int decs;		/* bits: the decoders it feeds */
 	u16 dsid[8];			/* the service of each, 0 = not known */
 	bool reader;
+	struct rdrsnap rs;		/* its pids, for the rest after the lock */
 	struct engine_count c;
 	u64 bytes, werrs, dropped, since_ms;
 	int delay;
@@ -8969,16 +8994,37 @@ static int path_video(char *b, size_t n, int id, unsigned int *fps)
 	return scnprintf(b, n, "%ux%u%c", x, y, file_uint(f, 16) ? 'p' : 'i');
 }
 
-/* the service whose pmt names one of a reader's pids, else the oldest pmt
- * filter running on its node, 0 = not known; under the lock */
-static u16 rdr_sid(int i)
+static void rdr_snap(int i, struct rdrsnap *s)
 {
-	u16 sid = 0;
-	int j;
+	unsigned long flags;
 
-	for (j = 0; j < rdr[i].npid && !sid; j++)
-		sid = pid_sid(rdr[i].node, rdr[i].pid[j]);
-	return sid ? sid : node_sid(rdr[i].node);
+	spin_lock_irqsave(&rdrlock, flags);
+	s->node = rdr[i].node;
+	s->npid = rdr[i].npid;
+	memcpy(s->pid, rdr[i].pid, sizeof(s->pid));
+	spin_unlock_irqrestore(&rdrlock, flags);
+}
+
+/* the service whose pmt names most of a reader's pids, else the oldest pmt
+ * filter running on its node, 0 = not known */
+static u16 rdr_sid(const struct rdrsnap *r)
+{
+	u16 sid[MAX_TAP], best = 0;
+	int n[MAX_TAP], j, k, most = 0;
+
+	for (j = 0; j < r->npid; j++) {
+		sid[j] = pid_sid(r->node, r->pid[j]);
+		n[j] = 0;
+		if (!sid[j])
+			continue;
+		for (k = 0; sid[k] != sid[j]; k++)
+			;
+		if (++n[k] > most) {
+			most = n[k];
+			best = sid[k];
+		}
+	}
+	return best ? best : node_sid(r->node);
 }
 
 /* under the lock */
@@ -9034,10 +9080,14 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 			continue;
 		pathline_fill(&ls[n], rdr[i].p, now);
 		ls[n].reader = true;
-		ls[n].sid = rdr_sid(i);
+		rdr_snap(i, &ls[n].rs);
 		n++;
 	}
 	mutex_unlock(&lock);
+
+	for (i = 0; i < n; i++)
+		if (ls[i].reader)
+			ls[i].sid = rdr_sid(&ls[i].rs);
 
 	for (i = 0; i < n; i++) {
 		struct pathline *l = &ls[i];
@@ -9613,27 +9663,54 @@ static void show_decoders(struct seq_file *m)
 	}
 }
 
-static void show_readers(struct seq_file *m)
+/* a reader as /proc shows it, taken under the lock */
+struct rdrshow {
+	struct rdrsnap rs;
+	bool path, delayed;
+	size_t used_kb, size_kb;
+	u64 dropped;
+};
+
+/* under the lock */
+static int readers_take(struct rdrshow *r)
+{
+	int i, n = 0;
+
+	for (i = 0; i < MAX_RDR; i++) {
+		struct pbpath *p = rdr[i].p;
+
+		if (!rdr[i].f)
+			continue;
+		rdr_snap(i, &r[n].rs);
+		r[n].path = p;
+		r[n].delayed = p && p->delayed;
+		if (r[n].delayed) {
+			r[n].used_kb = line_used(&p->line) >> 10;
+			r[n].size_kb = p->line.size >> 10;
+			r[n].dropped = p->line.dropped;
+		}
+		n++;
+	}
+	return n;
+}
+
+static void show_readers(struct seq_file *m, const struct rdrshow *r, int n)
 {
 	bool first = true;
 	u16 sid;
 	int i;
 
 	seq_putc(m, '\n');
-	for (i = 0; i < MAX_RDR; i++) {
-		struct pbpath *p = rdr[i].p;
-
-		if (!rdr[i].f)
-			continue;
+	for (i = 0; i < n; i++) {
 		if (first)
 			seq_printf(m, "%-14s", "readers");
 		else
 			seq_puts(m, CONT);
-		seq_printf(m, "demux%d%s", rdr[i].node, p ? " -> descrambled" : "");
-		if (p && p->delayed)
+		seq_printf(m, "demux%d%s", r[i].rs.node, r[i].path ? " -> descrambled" : "");
+		if (r[i].delayed)
 			seq_printf(m, ", line %zu of %zu KB, %llu dropped",
-				   line_used(&p->line) >> 10, p->line.size >> 10, p->line.dropped);
-		sid = rdr_sid(i);
+				   r[i].used_kb, r[i].size_kb, r[i].dropped);
+		sid = rdr_sid(&r[i].rs);
 		if (sid)
 			seq_printf(m, ", service 0x%04X", sid);
 		seq_puts(m, first ? "  (recordings, timeshift, streams)\n" : "\n");
@@ -9693,8 +9770,9 @@ static void show_slots(struct seq_file *m)
 
 static int show(struct seq_file *m, void *v)
 {
+	struct rdrshow *rs = kcalloc(MAX_RDR, sizeof(*rs), GFP_KERNEL);
 	char video[96];
-	int i, n = 0;
+	int i, n = 0, nr = 0;
 
 	seq_printf(m, "dmxcsa %s%s\n", DMXCSA_VERSION, DMXCSA_BUILD);
 	/* active: a path runs; enabled: none for now; disabled: switched off,
@@ -9746,8 +9824,11 @@ static int show(struct seq_file *m, void *v)
 	if (n)
 		show_service(m, n, video);
 	show_decoders(m);
-	show_readers(m);
+	if (rs)
+		nr = readers_take(rs);
 	mutex_unlock(&lock);
+	show_readers(m, rs, nr);
+	kfree(rs);
 
 	show_slots(m);
 	return 0;
