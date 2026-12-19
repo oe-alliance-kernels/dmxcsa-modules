@@ -5744,8 +5744,11 @@ static bool wait_came(struct pbpath *p, u64 due)
 	w->looked = false;
 	if (wait_look(p, e, LOOK_AHEAD_MS, &stray)) {
 		if (word > due) {
+			int late = (int)div_u64(word - due, NSEC_PER_MSEC);
+
 			engine_cw(e, parity, cw);
-			node_late(p->node, (int)div_u64(word - due, NSEC_PER_MSEC), parity, cw);
+			engine_lead_late(e, parity, late);
+			node_late(p->node, late, parity, cw);
 		}
 		if (!p->decoder && now_ns() - w->since > (u64)SKIP_MIN_MS * NSEC_PER_MSEC) {
 			/* userspace went on playing until it ran dry: only a gap in
@@ -9182,6 +9185,8 @@ struct pathline {
 	int fe;				/* the tuner feeding the node, -1 = none known */
 	int key;			/* parity the output is in, -1 = none */
 	u64 raises;			/* of the node's automatic delay */
+	int lead;			/* ms the last word came early, < 0 late */
+	bool has_lead;
 };
 
 #define PATHLINES	(MAX_PATHS + MAX_RDR)
@@ -9301,6 +9306,8 @@ static void pathline_fill(struct pathline *l, struct pbpath *p, u64 now)
 		engine_count_add(p->eng[i], &l->c);
 		if (l->key < 0)
 			l->key = engine_parity(p->eng[i]);
+		if (!l->has_lead)
+			l->has_lead = engine_lead(p->eng[i], &l->lead);
 	}
 	l->bytes = p->bytes;
 	l->werrs = p->werrs;
@@ -9440,9 +9447,15 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 		if (len == mark)
 			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
 		len += scnprintf(buf + len, PAGE_SIZE - len,
-				 " even=%llu odd=%llu key=%s delay=%d auto=%d raised=%llu video=",
+				 " even=%llu odd=%llu key=%s lead=",
 				 l->c.cw[0], l->c.cw[1],
-				 l->key < 0 ? "-" : l->key ? "odd" : "even",
+				 l->key < 0 ? "-" : l->key ? "odd" : "even");
+		if (l->has_lead)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "%d", l->lead);
+		else
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+				 " delay=%d auto=%d raised=%llu video=",
 				 l->delay, l->automatic, l->raises);
 		if (first >= 0)
 			len += path_video(buf + len, PAGE_SIZE - len, first, &fps);

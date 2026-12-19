@@ -453,6 +453,9 @@ bool dmxcsa_peek_pts(const struct slot *s, const u8 *pkt, u64 *pts);
 int engine_late_parity(const struct engine *e);
 /* the parity the output is in, -1 = none yet or nothing descrambled */
 int engine_parity(const struct engine *e);
+/* how early the word of the last period came, in ms, < 0 late; false = none yet */
+bool engine_lead(const struct engine *e, int *ms);
+void engine_lead_late(struct engine *e, int parity, int ms);
 /* the word in force for a parity */
 void engine_cw(const struct engine *e, int parity, u8 *cw);
 

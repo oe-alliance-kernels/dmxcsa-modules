@@ -75,6 +75,10 @@ struct engine {
 	int pes_pid_count;
 	int late_ms;			/* what a period ran short, for the path to take */
 	int late_parity;		/* of the word it was measured on */
+	int lead_ms;			/* how early the word of the last period came, < 0 late */
+	bool has_lead;
+	int lead_kept;			/* parity whose lateness the waiting path measured, -1 none */
+	u64 born_ns;			/* set up for this service: words from before tell no lead */
 	unsigned int periods;
 	unsigned int bad_reports;
 	bool after_dark;			/* the last period no word opened */
@@ -229,6 +233,9 @@ static void engine_clear(struct engine *e)
 	/* another service brings other pids, and a stale one could condemn a word */
 	e->pes_pid_count = 0;
 	e->late_ms = 0;
+	e->has_lead = false;
+	e->lead_kept = -1;
+	e->born_ns = ktime_get_ns();
 	e->cnt[0] = e->cnt[1] = 0;
 	e->pass = e->held = e->skipped = false;
 	e->pass_ns = e->held_word_ns = 0;
@@ -302,6 +309,23 @@ void engine_free(struct engine *e)
 int engine_slot(const struct engine *e)
 {
 	return e->slot;
+}
+
+/* a path that waited for the word measured how late it came: that stands
+ * for the period, its probe comes only once the output went on */
+void engine_lead_late(struct engine *e, int parity, int ms)
+{
+	WRITE_ONCE(e->lead_ms, -ms);
+	WRITE_ONCE(e->has_lead, true);
+	e->lead_kept = parity;
+}
+
+bool engine_lead(const struct engine *e, int *ms)
+{
+	if (!e || !READ_ONCE(e->has_lead))
+		return false;
+	*ms = READ_ONCE(e->lead_ms);
+	return true;
 }
 
 int engine_parity(const struct engine *e)
@@ -734,6 +758,8 @@ static void enter_period(struct engine *e, int parity)
 	/* the period ending went out without a word that opens it */
 	e->after_dark = e->periods && e->ps[e->cur_parity].run_dead;
 	e->cur_parity = parity;
+	if (e->lead_kept != parity)
+		e->lead_kept = -1;
 	/* a word that came while the last period of this parity was still coming
 	 * out waited for this one: it takes over now, before the period's first
 	 * packet is descrambled, not once the probe has found the old word dead.
@@ -861,7 +887,24 @@ static void probe_period_key(struct engine *e, struct slot *s, int parity,
 			}
 			st->run_dead = false;
 			st->word_late_ns = 0;
+			/* a word that was waited for but came before the period
+			 * began was in time after all: its lead counts */
+			if (e->lead_kept != parity && at > st->period_start_ns) {
+				WRITE_ONCE(e->lead_ms, -late);
+				WRITE_ONCE(e->has_lead, true);
+			} else if (e->lead_kept != parity && at >= e->born_ns) {
+				WRITE_ONCE(e->lead_ms, (int)div_u64(st->period_start_ns - at,
+								    NSEC_PER_MSEC));
+				WRITE_ONCE(e->has_lead, true);
+			}
+		} else if (e->lead_kept != parity && st->arrived_ns >= e->born_ns) {
+			/* in time: what it had to spare, by the same clock; a word
+			 * from before the path was set up tells nothing */
+			WRITE_ONCE(e->lead_ms, (int)div_s64((s64)(st->period_start_ns - st->arrived_ns),
+							    NSEC_PER_MSEC));
+			WRITE_ONCE(e->has_lead, true);
 		}
+		e->lead_kept = -1;
 		st->opened = true;
 		st->miss_pending = false;
 		memcpy(st->cw_judged, st->cw, 8);
