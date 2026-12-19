@@ -1508,6 +1508,7 @@ static void ca_seen(int node, unsigned int cmd, unsigned long arg)
 	case CA_SET_PID_: {
 		struct ca_pid_k p;
 		struct slot *s;
+		bool added;
 		int i;
 
 		if (copy_from_user(&p, (void __user *)arg, sizeof(p)))
@@ -1552,7 +1553,8 @@ static void ca_seen(int node, unsigned int cmd, unsigned long arg)
 		for (i = 0; i < s->npid; i++)
 			if (s->pid[i] == p.pid)
 				break;
-		if (i == s->npid) {
+		added = i == s->npid;
+		if (added) {
 			/* a player that never takes its pids back fills the
 			 * slot up; the oldest goes so the service now playing
 			 * gets in */
@@ -1564,6 +1566,10 @@ static void ca_seen(int node, unsigned int cmd, unsigned long arg)
 		}
 		spin_unlock_irqrestore(&slotlock, flags);
 		st_ioctl_known++;
+		/* a picture on the fast channel change may turn out ours now,
+		 * where its path runs already */
+		if (added)
+			fcc_kick();
 		break;
 	}
 	case CA_SET_DESCR_MODE_: {
@@ -3033,6 +3039,8 @@ static bool shadow_on(struct dpath *dp, struct decf *d)
 	    (!k || !(READ_ONCE(rebind) & REBIND_XCLOCK))) {
 		d->sh = sh;
 		st_moved++;
+		if (!k)
+			fcc_kick();
 		return true;
 	}
 
@@ -3048,6 +3056,10 @@ static bool shadow_on(struct dpath *dp, struct decf *d)
 	}
 	d->sh = sh;
 	st_moved++;
+	/* the first decoder joins a path that runs already - the picture in
+	 * picture's: its picture may still be on the fast channel change */
+	if (!k)
+		fcc_kick();
 	return true;
 }
 
