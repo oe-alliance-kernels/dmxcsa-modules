@@ -9145,6 +9145,7 @@ struct pathline {
 	u32 tsid, onid;			/* see ts_read() */
 	int fe;				/* the tuner feeding the node, -1 = none known */
 	int key;			/* parity the output is in, -1 = none */
+	u64 raises;			/* of the node's automatic delay */
 };
 
 #define PATHLINES	(MAX_PATHS + MAX_RDR)
@@ -9270,6 +9271,7 @@ static void pathline_fill(struct pathline *l, struct pbpath *p, u64 now)
 	l->since_ms = div_u64(now - p->start_ns, NSEC_PER_MSEC);
 	l->delay = nd[p->node].ms;
 	l->automatic = nd[p->node].automatic;
+	l->raises = nd[p->node].raises;
 	/* as userspace set it last; a dvr or nothing seen yet is no tuner */
 	i = READ_ONCE(foreign_src[p->node]);
 	l->fe = i >= DMX_SOURCE_FRONT0 && i < dvr_src_base ? i - DMX_SOURCE_FRONT0 : -1;
@@ -9401,10 +9403,10 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 		if (len == mark)
 			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
 		len += scnprintf(buf + len, PAGE_SIZE - len,
-				 " even=%llu odd=%llu key=%s delay=%d auto=%d video=",
+				 " even=%llu odd=%llu key=%s delay=%d auto=%d raised=%llu video=",
 				 l->c.cw[0], l->c.cw[1],
 				 l->key < 0 ? "-" : l->key ? "odd" : "even",
-				 l->delay, l->automatic);
+				 l->delay, l->automatic, l->raises);
 		if (first >= 0)
 			len += path_video(buf + len, PAGE_SIZE - len, first, &fps);
 		else
