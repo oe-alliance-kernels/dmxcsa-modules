@@ -2248,6 +2248,7 @@ struct nodedelay {
 	bool automatic;			/* grows by late words: not off */
 	int paths;
 	u64 raises;
+	int ahead;			/* ms the path started with from the fast channel change's keep, 0 = none */
 	int last_late;
 	u8 raised_cw[8];		/* the word the last raise was for */
 	unsigned int limits;		/* log rate limit */
@@ -4048,6 +4049,8 @@ static void path_up(struct dpath *dp, int node, struct decf *fresh)
 	dp->tap_size = TAP_BUFFER;
 	paced = tap_blocky && pace_on;
 	dp->noclock = (rebind & REBIND_NOCLOCK) != 0;
+	if (!same)
+		nd[node].ahead = 0;
 	delay_keep = same;
 	live = path_new(node, true);
 	delay_keep = false;
@@ -8019,6 +8022,7 @@ static DEFINE_MUTEX(fcc_mtx);	/* fcc[]; taken before the path lock */
 static atomic_t fcc_inflight = ATOMIC_INIT(0);
 static u64 st_fcc_taken;
 
+static void ahead_reset(int node);
 static void ahead_go(int node);
 static void ahead_wake(void);
 
@@ -8186,6 +8190,7 @@ static void fcc_play(struct fccdev *c, struct file *vf)
 		atomic_dec(&av_inflight);
 		st_fcc_taken++;
 		c->played = true;
+		ahead_reset(c->node);
 		ahead_go(c->node);
 		say("demux%d: picture pid %04X taken off the fast channel change",
 		    c->node, c->vpid);
@@ -8771,6 +8776,24 @@ static void ahead_unclaim(int node)
 	mutex_unlock(&ahead_mtx);
 }
 
+/* a picture taken over with no start from the keep due: the main picture
+ * changed service on a path that runs already, see nodedelay.ahead. Under
+ * fcc_mtx. */
+static void ahead_reset(int node)
+{
+	int i;
+
+	if (node < 0 || node >= MAX_NODES)
+		return;
+	mutex_lock(&lock);
+	for (i = 0; i < MAX_PATHS; i++)
+		if (paths[i].node == node && paths[i].ahead)
+			break;
+	if (i == MAX_PATHS)
+		nd[node].ahead = 0;
+	mutex_unlock(&lock);
+}
+
 /* the picture decoder of a node started */
 static void ahead_go(int node)
 {
@@ -8879,8 +8902,10 @@ static void ahead_take(struct dpath *dp)
 		ahead_read(a);
 		if (nd[dp->node].paths == 1) {
 			ms = ahead_fill(dp, live, a, nd[dp->node].ms);
-			if (ms > 0)
+			if (ms > 0) {
 				nd[dp->node].ms = min(ms, MAX_DELAY_MS);
+				nd[dp->node].ahead = nd[dp->node].ms;
+			}
 		}
 		dp->nx = a->nx;
 		WRITE_ONCE(dp->nx_band, a->band);
@@ -9324,6 +9349,7 @@ struct pathline {
 	int fe;				/* the tuner feeding the node, -1 = none known */
 	int key;			/* parity the output is in, -1 = none */
 	u64 raises;			/* of the node's automatic delay */
+	int ahead;			/* see nodedelay */
 	int lead;			/* ms the last word came early, < 0 late */
 	bool has_lead;
 };
@@ -9455,6 +9481,7 @@ static void pathline_fill(struct pathline *l, struct pbpath *p, u64 now)
 	l->delay = nd[p->node].ms;
 	l->automatic = nd[p->node].automatic;
 	l->raises = nd[p->node].raises;
+	l->ahead = nd[p->node].ahead;
 	/* as userspace set it last; a dvr or nothing seen yet is no tuner */
 	i = READ_ONCE(foreign_src[p->node]);
 	l->fe = i >= DMX_SOURCE_FRONT0 && i < dvr_src_base ? i - DMX_SOURCE_FRONT0 : -1;
@@ -9594,8 +9621,8 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 		else
 			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
 		len += scnprintf(buf + len, PAGE_SIZE - len,
-				 " delay=%d auto=%d raised=%llu video=",
-				 l->delay, l->automatic, l->raises);
+				 " delay=%d auto=%d raised=%llu ahead=%d video=",
+				 l->delay, l->automatic, l->raises, l->ahead);
 		if (first >= 0)
 			len += path_video(buf + len, PAGE_SIZE - len, first, &fps);
 		else
