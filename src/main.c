@@ -763,15 +763,33 @@ static void av_start(struct avdev *a, int step)
 	}
 }
 
-static void av_release_held(void)
+/*
+ * The sound held back by a path start for the picture's hand-over from the
+ * fast channel change, under lock. The Vu+ driver tells the sound which clock
+ * to follow by the filters started, and the sound takes that clock when it
+ * starts: started before the picture filter of the hand-over, it stayed on a
+ * clock nobody set any more and lost every frame - no sound until the next
+ * channel change.
+ */
+static bool av_sound_late;
+
+/* sound: start the sound as well; without, it stays held for later */
+static void av_release(bool sound)
 {
 	int i, step;
 
+	/* the whole start in one go, as the stop: no call of the owner's in between */
+	atomic_inc(&av_inflight);
+	down_write(&av_sem);
 	for (step = 0; step < 3; step++)
 		for (i = 0; i < nav; i++)
-			av_start(&av[i], step);
+			if (sound || av[i].video)
+				av_start(&av[i], step);
+	up_write(&av_sem);
+	atomic_dec(&av_inflight);
+	av_sound_late = !sound;
 	for (i = 0; i < nav; i++) {
-		if (!av[i].held)
+		if (!av[i].held || (!sound && !av[i].video))
 			continue;
 		fput(av[i].held);
 		av[i].held = NULL;
@@ -780,6 +798,14 @@ static void av_release_held(void)
 	if (nav)
 		nx_clock(av[0].fops->owner);
 }
+
+static void av_release_held(void)
+{
+	av_release(true);
+}
+
+/* does a picture wait on the fast channel change to be taken over? */
+static bool fcc_handover_due(void);
 
 /*
  * How much picture time the first video decoder shows per second, asked
@@ -4055,7 +4081,8 @@ static void path_up(struct dpath *dp, int node, struct decf *fresh)
 	if (!same && live && live->delayed && !live->pace.buf)
 		ahead_claim(dp);
 	tap_sync(dp);
-	av_release_held();
+	/* the sound starts after the picture's hand-over, in fcc_work_fn() */
+	av_release(!fcc_handover_due());
 
 	stc = open_dev("demux", dp->sh, O_RDWR | O_NONBLOCK);
 	spin_lock(&stclock);
@@ -8338,6 +8365,28 @@ static void fcc_kick(void)
 		mod_delayed_work(system_long_wq, &fcc_dwork, 0);
 }
 
+/* a path start's sound, held for the hand-over, goes now. Under fcc_mtx */
+static void fcc_sound_go(void)
+{
+	mutex_lock(&lock);
+	if (av_sound_late)
+		av_release_held();
+	mutex_unlock(&lock);
+}
+
+static bool fcc_handover_due(void)
+{
+	int i;
+
+	if (!n_fcc_fops)
+		return false;
+	for (i = 0; i < MAX_FCC; i++)
+		if (READ_ONCE(fcc[i].f) && !READ_ONCE(fcc[i].taken) && !READ_ONCE(fcc[i].given_up) &&
+		    (READ_ONCE(fcc[i].driving) || READ_ONCE(fcc[i].pending)))
+			return true;
+	return false;
+}
+
 static void fcc_work_fn(struct work_struct *w)
 {
 	unsigned long due = 0;
@@ -8346,8 +8395,12 @@ static void fcc_work_fn(struct work_struct *w)
 	bool wait = false;
 	int i;
 
-	if (!enabled)
+	if (!enabled) {
+		mutex_lock(&fcc_mtx);
+		fcc_sound_go();
+		mutex_unlock(&fcc_mtx);
 		return;
+	}
 #ifndef HAVE_SET_FS
 	kthread_use_mm(umm);
 #endif
@@ -8387,6 +8440,7 @@ static void fcc_work_fn(struct work_struct *w)
 			wait = true;
 		}
 	}
+	fcc_sound_go();
 	WRITE_ONCE(fcc_waiting, wait);
 	mutex_unlock(&fcc_mtx);
 #ifndef HAVE_SET_FS
