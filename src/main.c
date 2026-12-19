@@ -2200,6 +2200,18 @@ static u16 node_sid(int node)
 	return sid;
 }
 
+static void secf_set(struct file *f, int pid);
+
+/* see secf_set() */
+static void secf_note(struct file *f, int pid)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&pmtlock, flags);
+	secf_set(f, pid);
+	spin_unlock_irqrestore(&pmtlock, flags);
+}
+
 /* a file's pmt filter is set (sid >= 0), started or stopped (sid -1 with
  * running as it is now), or goes (f only, sid -2) */
 static void pmtf_note(struct file *f, int node, int sid, bool running, bool once)
@@ -2278,6 +2290,93 @@ static bool pmtc_older(const struct pmtc *a, const struct pmtc *b)
 	bool la = pmtc_live(a), lb = pmtc_live(b);
 
 	return la != lb ? lb : a->ns < b->ns;
+}
+
+/* the transport stream a node is tuned to: 0x10000 | its id, 0 = not seen */
+static u32 nd_tsid[MAX_NODES], nd_onid[MAX_NODES];
+
+/* the section filters others set on the pat, sdt and eit pids, the only
+ * reads ts_read() looks at: any other read may be a stream whose bytes look
+ * like a table now and then */
+#define MAX_SECF	16
+static struct {
+	struct file *f;
+	u16 pid;
+} secf[MAX_SECF];
+
+/* a filter set on a file (pid >= 0) or gone (-1); under pmtlock */
+static void secf_set(struct file *f, int pid)
+{
+	int i, free = -1;
+
+	if (pid != 0x00 && pid != 0x11 && pid != 0x12)
+		pid = -1;
+	for (i = 0; i < MAX_SECF; i++) {
+		if (secf[i].f == f) {
+			if (pid < 0)
+				WRITE_ONCE(secf[i].f, NULL);
+			else
+				secf[i].pid = pid;
+			return;
+		}
+		if (!secf[i].f && free < 0)
+			free = i;
+	}
+	if (pid >= 0 && free >= 0) {
+		secf[free].pid = pid;
+		WRITE_ONCE(secf[free].f, f);
+	}
+}
+
+/* the pid of a file's filter there, -1 = none of those */
+static int secf_pid(struct file *f)
+{
+	int i;
+
+	for (i = 0; i < MAX_SECF; i++)
+		if (READ_ONCE(secf[i].f) == f)
+			return secf[i].pid;
+	return -1;
+}
+
+/*
+ * Told by the tables enigma2 reads on the node anyway: the pat names the
+ * stream, the sdt and the eit of the stream itself also its network. A new
+ * stream forgets the network until one of those names it.
+ */
+static void ts_read(struct file *f, int node, const char __user *ubuf, size_t len)
+{
+	unsigned long flags;
+	int tsid, onid = -1, sl, pid = secf_pid(f);
+	u8 b[12];
+
+	if (pid < 0 || node < 0 || node >= MAX_NODES || len < sizeof(b) ||
+	    copy_from_user(b, ubuf, sizeof(b)))
+		return;
+	sl = ((b[1] & 0x0f) << 8) | b[2];
+	/* a whole long section, the one in force: no pes data */
+	if (!(b[1] & 0x80) || sl < 9 || 3 + sl > len || !(b[5] & 1))
+		return;
+	if ((b[0] == 0x00 && pid == 0x00) || (b[0] == 0x42 && pid == 0x11)) {	/* pat, sdt actual */
+		tsid = (b[3] << 8) | b[4];
+		if (b[0] == 0x42)
+			onid = (b[8] << 8) | b[9];
+	} else if (pid == 0x12 && (b[0] == 0x4e || (b[0] >= 0x50 && b[0] <= 0x5f))) {	/* eit actual */
+		if (sl < 11)
+			return;
+		tsid = (b[8] << 8) | b[9];
+		onid = (b[10] << 8) | b[11];
+	} else {
+		return;
+	}
+	spin_lock_irqsave(&pmtlock, flags);
+	if (nd_tsid[node] != (0x10000 | tsid)) {
+		nd_tsid[node] = 0x10000 | tsid;
+		nd_onid[node] = 0;
+	}
+	if (onid >= 0)
+		nd_onid[node] = 0x10000 | onid;
+	spin_unlock_irqrestore(&pmtlock, flags);
 }
 
 static void pmt_read(struct file *f, const char __user *ubuf, size_t len)
@@ -6805,8 +6904,10 @@ static ssize_t dmx_read_hook(struct file *f, char __user *ubuf, size_t len,
 		ret = dmx_read_orig(f, ubuf, len, pos);
 		if (ts && ret > 0)
 			shr_unmap(f, ubuf, ret);
-		else if (ret > 0)
+		else if (ret > 0) {
 			pmt_read(f, ubuf, ret);
+			ts_read(f, node_of(f), ubuf, ret);
+		}
 		ret = rdr_through(f, ubuf, len, ret, &pending);
 		/* a blocking reader waits until something is due */
 		if (ret != -EAGAIN || (f->f_flags & O_NONBLOCK) || !pending)
@@ -6925,8 +7026,12 @@ static void sid_note(struct file *f, unsigned long arg)
 	int node = node_of(f);
 
 	if (node < 0 || node >= MAX_NODES ||
-	    copy_from_user(&p, (void __user *)arg, sizeof(p)) ||
-	    p.filter.filter[0] != 0x02 || p.filter.mask[0] != 0xff ||
+	    copy_from_user(&p, (void __user *)arg, sizeof(p))) {
+		pmtf_note(f, -1, -2, false, false);
+		return;
+	}
+	secf_note(f, p.pid);
+	if (p.filter.filter[0] != 0x02 || p.filter.mask[0] != 0xff ||
 	    p.filter.mask[1] != 0xff || p.filter.mask[2] != 0xff) {
 		pmtf_note(f, -1, -2, false, false);
 		return;
@@ -6953,6 +7058,7 @@ static void pes_note(struct file *f, unsigned int cmd, unsigned long arg, int ol
 	switch (cmd) {
 	case DMX_SET_PES_FILTER:
 		pmtf_note(f, -1, -2, false, false);
+		secf_note(f, -1);
 		if (!copy_from_user(&p, (void __user *)arg, sizeof(p)))
 			pid = p.pid;
 		pes_set(f, pid);
@@ -7388,6 +7494,7 @@ static int dmx_release_hook(struct inode *ino, struct file *f)
 	rnode = tap_as_recording ? rdr_node(f) : -1;
 	user_drop(f);
 	pmtf_note(f, -1, -2, false, false);
+	secf_note(f, -1);
 	rdr_track(f, false);
 	shr_note(f, -1, -1, false, false);
 	if (dec_find(f)) {
@@ -8940,18 +9047,23 @@ static void video_text(char *out, size_t size)
 /*
  * /sys/module/dmxcsa/outputs: a line for each path that runs, for a monitor to
  * go through them one by one. The decoders' paths first, then those of the
- * readers (recordings, timeshift, streams). Only key=value after the node;
- * new keys only ever go at the end. The numbers are the path's own, since it
- * came up: a path per service and decoder, or per reader.
+ * readers (recordings, timeshift, streams). The node, then key=value pairs:
+ * who it is, its state, then its counts since it came up - a path per service
+ * and decoder, or per reader. - = not known or none.
  *
- *   sid     the program number its node was told, 0x0000 = not known
+ *   sid     the program number its node was told, for a reader its own
+ *   tsid    the transport stream of the node, from its pat, sdt or eit
+ *   onid    the network of it, from the sdt or eit
  *   role    main: it feeds decoder 0, pip: another one, dvr: a reader
- *   dec     the decoders it feeds, - for none
- *   video   that decoder's picture as its driver files tell, - for none
+ *   dec     the decoders it feeds
  *   decsid  the service of each decoder, as dec= lists them
  *   ecm     ca system:ecm pid pairs from the pmt, / between them; a group per
  *           decoder as dec= lists them, for a reader one for its service;
- *           an empty group = none known, - for none at all
+ *           an empty group = none known
+ *   even, odd       control words taken
+ *   delay, auto     the delay line in ms, and whether it grows by itself
+ *   video, fps      that decoder's picture as its driver files tell
+ *   since   ms since the path came up
  */
 struct pathline {
 	int node;
@@ -8964,6 +9076,7 @@ struct pathline {
 	u64 bytes, werrs, dropped, since_ms;
 	int delay;
 	bool automatic;
+	u32 tsid, onid;			/* see ts_read() */
 };
 
 #define PATHLINES	(MAX_PATHS + MAX_RDR)
@@ -9030,6 +9143,7 @@ static u16 rdr_sid(const struct rdrsnap *r)
 /* under the lock */
 static void pathline_fill(struct pathline *l, struct pbpath *p, u64 now)
 {
+	unsigned long flags;
 	int i;
 
 	l->node = p->node;
@@ -9042,6 +9156,17 @@ static void pathline_fill(struct pathline *l, struct pbpath *p, u64 now)
 	l->since_ms = div_u64(now - p->start_ns, NSEC_PER_MSEC);
 	l->delay = nd[p->node].ms;
 	l->automatic = nd[p->node].automatic;
+	spin_lock_irqsave(&pmtlock, flags);
+	l->tsid = nd_tsid[p->node];
+	l->onid = nd_onid[p->node];
+	spin_unlock_irqrestore(&pmtlock, flags);
+}
+
+/* a service, stream or network id: 0x10000 | id for the stream ones, 0 = not
+ * known, which is "-" */
+static int pl_id(char *b, size_t n, u32 id)
+{
+	return id ? scnprintf(b, n, "0x%04X", id & 0xffff) : scnprintf(b, n, "-");
 }
 
 static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNER *k,
@@ -9094,35 +9219,32 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 		unsigned int fps = 0;
 		int first = l->decs ? __ffs(l->decs) : -1;
 
-		len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d sid=0x%04X role=%s dec=",
-				 l->node, l->sid, l->reader ? "dvr" :
-				 (l->decs & 1) ? "main" : l->decs ? "pip" : "main");
+		/* who: node, service, transport stream, role, decoders */
+		len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d sid=", l->node);
+		len += pl_id(buf + len, PAGE_SIZE - len, l->sid);
+		len += scnprintf(buf + len, PAGE_SIZE - len, " tsid=");
+		len += pl_id(buf + len, PAGE_SIZE - len, l->tsid);
+		len += scnprintf(buf + len, PAGE_SIZE - len, " onid=");
+		len += pl_id(buf + len, PAGE_SIZE - len, l->onid);
+		len += scnprintf(buf + len, PAGE_SIZE - len, " role=%s dec=",
+				 l->reader ? "dvr" : (l->decs & 1) ? "main" : l->decs ? "pip" : "main");
 		if (!l->decs)
 			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
 		for (j = 0; j < 32; j++)
 			if (l->decs & (1U << j))
 				len += scnprintf(buf + len, PAGE_SIZE - len, "%s%d",
 						 j == first ? "" : ",", j);
-		len += scnprintf(buf + len, PAGE_SIZE - len,
-				 " scrambled=%llu descrambled=%llu nokey=%llu pesbad=%llu"
-				 " bytes=%llu werrs=%llu dropped=%llu even=%llu odd=%llu"
-				 " delay=%d auto=%d video=",
-				 l->c.scrambled, l->c.descrambled, l->c.nokey, l->c.pes_bad,
-				 l->bytes, l->werrs, l->dropped, l->c.cw[0], l->c.cw[1],
-				 l->delay, l->automatic);
-		if (first >= 0)
-			len += path_video(buf + len, PAGE_SIZE - len, first, &fps);
-		else
-			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
-		len += scnprintf(buf + len, PAGE_SIZE - len, " fps=%u since=%llu decsid=",
-				 fps, l->since_ms);
+		len += scnprintf(buf + len, PAGE_SIZE - len, " decsid=");
 		if (!l->decs)
 			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
 		for (j = 0; j < 32; j++)
-			if (l->decs & (1U << j))
-				len += scnprintf(buf + len, PAGE_SIZE - len, "%s0x%04X",
-						 j == first ? "" : ",", j < 8 ? l->dsid[j] : 0);
-		/* ecm: per decoder as dec= lists them, for a reader its service */
+			if (l->decs & (1U << j)) {
+				if (j != first)
+					len += scnprintf(buf + len, PAGE_SIZE - len, ",");
+				len += pl_id(buf + len, PAGE_SIZE - len, j < 8 ? l->dsid[j] : 0);
+			}
+
+		/* state: ecm pids, keys, delay, picture, age */
 		len += scnprintf(buf + len, PAGE_SIZE - len, " ecm=");
 		mark = len;
 		if (l->reader)
@@ -9137,6 +9259,21 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 			}
 		if (len == mark)
 			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+				 " even=%llu odd=%llu delay=%d auto=%d video=",
+				 l->c.cw[0], l->c.cw[1], l->delay, l->automatic);
+		if (first >= 0)
+			len += path_video(buf + len, PAGE_SIZE - len, first, &fps);
+		else
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		len += scnprintf(buf + len, PAGE_SIZE - len, " fps=%u since=%llu", fps, l->since_ms);
+
+		/* counts since the path came up */
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+				 " scrambled=%llu descrambled=%llu nokey=%llu pesbad=%llu"
+				 " dropped=%llu werrs=%llu bytes=%llu",
+				 l->c.scrambled, l->c.descrambled, l->c.nokey, l->c.pes_bad,
+				 l->dropped, l->werrs, l->bytes);
 		len += scnprintf(buf + len, PAGE_SIZE - len, "\n");
 	}
 	kfree(ls);
@@ -9420,7 +9557,17 @@ static void show_pace(struct seq_file *m, const struct stats *d)
 }
 
 /* under the lock; the picture read before it */
-/* the service of each decoder and the ca systems its pmt names; under the lock */
+/* a stream or network id as ts_read() keeps it, in a column of its own */
+static void show_ts(struct seq_file *m, const char *name, u32 id)
+{
+	if (id)
+		seq_printf(m, "%s 0x%04X  ", name, id & 0xffff);
+	else
+		seq_printf(m, "%s -       ", name);
+}
+
+/* the service of each decoder, its transport stream and the ca systems its
+ * pmt names; under the lock */
 static void show_sids(struct seq_file *m)
 {
 	bool first = true;
@@ -9462,6 +9609,8 @@ static void show_sids(struct seq_file *m)
 				seq_printf(m, "0x%04X  ", sid);
 			else
 				seq_puts(m, "-       ");
+			show_ts(m, "tsid", READ_ONCE(nd_tsid[node]));
+			show_ts(m, "onid", READ_ONCE(nd_onid[node]));
 			sid_ecm(ca, sizeof(ca), node, sid, " ", NULL);
 			seq_printf(m, "ca %s\n", ca[0] ? ca : "-");
 			if (!ids)
