@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.2.0-next2
+
+A test version, for a few receivers only. 2.1.0 stays the latest release.
+Once installed it is listed as 2.2.0~next2.
+
+- Vu+ with fast channel change: the sound now and then stayed silent after
+  a channel change, until the next one, while the picture played. The
+  sound now starts once the picture has been taken over from the fast
+  channel change.
+- New in `/sys/module/dmxcsa/outputs`:
+  - `fe=` the tuner a picture, recording or stream comes from,
+  - `shadow=` the shadow demux of each decoder, also for picture in picture,
+  - `key=` whether the even or the odd control word is in use,
+  - `lead=` how many ms before its period the last control word came,
+    negative when it came late,
+  - `raised=` how often the automatic delay was raised on this channel,
+  - `ahead=` the delay a channel started with when it came from the fast
+    channel change: it starts on a key frame kept ready, so it runs that
+    far behind live. 0 when it did not start from there.
+  The monitor plugin 1.1.1 shows them.
+- The counts of a channel go on when its decoder starts over after the
+  control words came back or the shadow demux moved. They began at 0.
+- `test_cw` takes the control word that is used next, also when the
+  softcam sends the next one early, and every new word until one of them
+  hits, at most four. `bad@demux2` or `3000@demux2` aims it at the
+  channel on that demux only.
+
 ## 2.2.0-next1
 
 A test version, for a few receivers only. 2.1.0 stays the latest release.
