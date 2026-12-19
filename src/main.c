@@ -658,7 +658,7 @@ static long av_ioctl_hook(struct file *f, unsigned int cmd, unsigned long arg)
 		up_read(&av_sem);
 	/* what the owner does with its decoder, the polling left out */
 	if (debug > 1 && !(_IOC_DIR(cmd) & _IOC_READ))
-		pr_info("dmxcsa: %s%d %p ioctl %02x arg %lx -> %ld\n", a->video ? "video" : "audio",
+		pr_info("dmxcsa: %s%d %p ioctl %02X arg %lX -> %ld\n", a->video ? "video" : "audio",
 			a->id, f, _IOC_NR(cmd), arg, ret);
 	if (!ret) {
 		av_note(a, f, cmd, arg);
@@ -1802,7 +1802,7 @@ static void ca_trace(int node, unsigned int cmd, unsigned long arg, const char *
 	switch (cmd) {
 	case CA_SET_PID_:
 		if (!copy_from_user(&u.p, (void __user *)arg, sizeof(u.p)))
-			say("TRACE ca%d pid %04x idx %d -> %s %ld", node, u.p.pid, u.p.index, to, ret);
+			say("TRACE ca%d pid %04X idx %d -> %s %ld", node, u.p.pid, u.p.index, to, ret);
 		break;
 	case CA_SET_DESCR_MODE_:
 		if (!copy_from_user(&u.m, (void __user *)arg, sizeof(u.m)))
@@ -1810,10 +1810,10 @@ static void ca_trace(int node, unsigned int cmd, unsigned long arg, const char *
 		break;
 	case CA_SET_DESCR_:
 		if (!copy_from_user(&u.d, (void __user *)arg, sizeof(u.d)))
-			say("TRACE ca%d cw idx %u par %u %02x%02x -> %s %ld", node, u.d.index, u.d.parity, u.d.cw[0], u.d.cw[1], to, ret);
+			say("TRACE ca%d cw idx %u par %u %02X%02X -> %s %ld", node, u.d.index, u.d.parity, u.d.cw[0], u.d.cw[1], to, ret);
 		break;
 	default:
-		say("TRACE ca%d cmd %08x -> %s %ld", node, cmd, to, ret);
+		say("TRACE ca%d cmd %08X -> %s %ld", node, cmd, to, ret);
 	}
 }
 
@@ -2380,7 +2380,7 @@ static int sid_ecm(char *b, size_t size, int node, u16 sid, const char *sep, boo
 	if (found)
 		*found = i < MAX_PMTF;
 	for (j = 0; i < MAX_PMTF && j < pmtc[i].nca; j++)
-		len += scnprintf(b + len, size - len, "%s%04x:%04x", j ? sep : "",
+		len += scnprintf(b + len, size - len, "%s%04X:%04X", j ? sep : "",
 				 pmtc[i].ca[j] >> 16, pmtc[i].ca[j] & 0x1fff);
 	spin_unlock_irqrestore(&pmtlock, flags);
 	return len;
@@ -3051,7 +3051,7 @@ static void tap_readd(struct dpath *dp)
 		if (test_and_set_bit(i, &dp->readded) || !dp->tap ||
 		    dmx_call(dp->tap, DMX_REMOVE_PID, &pid) ||
 		    dmx_call(dp->tap, DMX_ADD_PID, &pid)) {
-			say("demux%d: pid %04x no longer comes, the tap is set up again",
+			say("demux%d: pid %04X no longer comes, the tap is set up again",
 			    dp->node, pid);
 			again = true;
 			continue;
@@ -3060,7 +3060,7 @@ static void tap_readd(struct dpath *dp)
 		dp->tap_last[i] = dp->gone_at[i] = dp->tap_pkts;
 		set_bit(i, &dp->gone);
 		st_tap_readd++;
-		say("demux%d: pid %04x no longer came after another filter on it closed, set up again",
+		say("demux%d: pid %04X no longer came after another filter on it closed, set up again",
 		    dp->node, pid);
 	}
 	WRITE_ONCE(dp->lost, 0);
@@ -3277,7 +3277,7 @@ static void tap_sync(struct dpath *dp)
 	for (i = tap_as_recording ? 0 : 1; i < n; i++) {
 		ret = dmx_call(dp->tap, DMX_ADD_PID, &want[i]);
 		if (ret)
-			say("tap on demux%d: pid %04x refused (%ld)", dp->node, want[i], ret);
+			say("tap on demux%d: pid %04X refused (%ld)", dp->node, want[i], ret);
 	}
 set:
 	memcpy(dp->tap_pid, want, sizeof(dp->tap_pid));
@@ -3327,7 +3327,7 @@ static bool shadow_on(struct dpath *dp, struct decf *d)
 		p.flags &= ~DMX_IMMEDIATE_START;
 	p.pid = path_pid(dp, n == dp->sh ? 0 : k, p.pid);
 	if (dmx_call(sh, DMX_SET_PES_FILTER, &p)) {
-		say("pid %04x cannot be started on demux%d", p.pid, n);
+		say("pid %04X cannot be started on demux%d", p.pid, n);
 		own_close(sh);
 		return false;
 	}
@@ -4670,12 +4670,12 @@ static int cwlog_service(char *b, size_t n, const struct cwlog *c)
 {
 	int len = 0;
 
-	len += c->vpid >= 0 ? scnprintf(b + len, n - len, " video=%04x", c->vpid) :
+	len += c->vpid >= 0 ? scnprintf(b + len, n - len, " video=%04X", c->vpid) :
 			      scnprintf(b + len, n - len, " video=-");
-	len += c->apid >= 0 ? scnprintf(b + len, n - len, " audio=%04x", c->apid) :
+	len += c->apid >= 0 ? scnprintf(b + len, n - len, " audio=%04X", c->apid) :
 			      scnprintf(b + len, n - len, " audio=-");
 	/* which line of /sys/module/dmxcsa/outputs it belongs to */
-	len += scnprintf(b + len, n - len, " demux=%d sid=0x%04x", c->node, c->sid);
+	len += scnprintf(b + len, n - len, " demux=%d sid=0x%04X", c->node, c->sid);
 	return len;
 }
 
@@ -5167,7 +5167,7 @@ static void pace_out(struct dpath *dp, struct pbpath *lv)
 	if (pcrpid >= 0 && pcrpid != pc->pcrpid) {
 		if (pc->pcrpid >= 0) {
 			if (debug)
-				pr_info("dmxcsa: demux%d: pace on pcr pid %04x now, from %04x\n",
+				pr_info("dmxcsa: demux%d: pace on pcr pid %04X now, from %04X\n",
 					lv->node, pcrpid, pc->pcrpid);
 			pc->based = false;
 			pc->seg_step = 0;
@@ -6265,7 +6265,7 @@ static void tap_look_into(struct dpath *dp)
 	/* still the same tap, and still nothing from it */
 	if (dp->node == node && dp->tap && dp->tap_jif == jif && !READ_ONCE(dp->tap_heard)) {
 		if (brings) {
-			say("tap on demux%d brought nothing for %d ms, a recording's gets pid %04x: taken as a recording takes it",
+			say("tap on demux%d brought nothing for %d ms, a recording's gets pid %04X: taken as a recording takes it",
 			    node, TAP_SILENT_MS, pid);
 			st_tap_silent++;
 			tap_as_recording = true;
@@ -6273,7 +6273,7 @@ static void tap_look_into(struct dpath *dp)
 			tap_close(dp);
 			tap_sync(dp);
 		} else {
-			say("tap on demux%d brought nothing for %d ms, a recording's no pid %04x either: left as it is",
+			say("tap on demux%d brought nothing for %d ms, a recording's no pid %04X either: left as it is",
 			    node, TAP_SILENT_MS, pid);
 		}
 	}
@@ -6896,7 +6896,7 @@ static void pes_gone(int node, int pid, const char *how)
 			if (READ_ONCE(dp->tap_seen[i]) < TAP_STEADY)
 				return;
 			if (debug)
-				pr_info("dmxcsa: demux%d: pid %04x %s by %s, watched\n", node, pid,
+				pr_info("dmxcsa: demux%d: pid %04X %s by %s, watched\n", node, pid,
 					how, current->comm);
 			WRITE_ONCE(dp->gone_at[i], READ_ONCE(dp->tap_pkts));
 			set_bit(i, &dp->gone);
@@ -6925,7 +6925,7 @@ static void sid_note(struct file *f, unsigned long arg)
 	pmtf_note(f, node, (p.filter.filter[1] << 8) | p.filter.filter[2],
 		  p.flags & DMX_IMMEDIATE_START, p.flags & DMX_ONESHOT);
 	if (debug)
-		say("demux%d: pmt filter, pid %04x, service %02x%02x%s (%s)", node, p.pid,
+		say("demux%d: pmt filter, pid %04X, service %02X%02X%s (%s)", node, p.pid,
 		    p.filter.filter[1], p.filter.filter[2],
 		    p.flags & DMX_ONESHOT ? ", once" : "", current->comm);
 }
@@ -7180,7 +7180,7 @@ static bool dec_ioctl(struct file *f, unsigned int cmd, unsigned long arg, long 
 		if (copy_from_user(&p, (void __user *)arg, sizeof(p)))
 			return false;
 		if (debug > 1)
-			pr_info("dmxcsa: demux%d pes filter pid %04x output %d type %d\n",
+			pr_info("dmxcsa: demux%d pes filter pid %04X output %d type %d\n",
 				node_of(f), p.pid, p.output, p.pes_type);
 		rdr_track(f, p.output == DMX_OUT_TSDEMUX_TAP ||
 			     p.output == DMX_OUT_TS_TAP);
@@ -7321,7 +7321,7 @@ static long dmx_ioctl_hook(struct file *f, unsigned int cmd, unsigned long arg)
 	if (cmd == DMX_SET_PES_FILTER || cmd == DMX_ADD_PID)
 		rdr_pids_before(f, cmd, arg);
 	if (debug > 1 && (cmd == DMX_START || cmd == DMX_STOP || cmd == DMX_SET_SOURCE))
-		pr_info("dmxcsa: demux%d %s %lx\n", node_of(f),
+		pr_info("dmxcsa: demux%d %s %lX\n", node_of(f),
 			cmd == DMX_START ? "start" : cmd == DMX_STOP ? "stop" : "source", arg);
 	if (cmd == DMX_SET_SOURCE)
 		note_source(f, arg);
@@ -7795,7 +7795,7 @@ static struct file *fcc_take(struct fccdev *c, bool driving)
 	p.pes_type = DMX_PES_VIDEO0;
 	if (kcall(dmx_ioctl_hook, flt, DMX_SET_PES_FILTER, &p) ||
 	    kcall(dmx_ioctl_hook, flt, DMX_START, NULL)) {
-		say("demux%d: picture pid %04x cannot be started", node, c->vpid);
+		say("demux%d: picture pid %04X cannot be started", node, c->vpid);
 		own_close(flt);
 		if (driving)
 			fcc_orig(c->f, FCC_DECODER_START, 0);
@@ -7838,7 +7838,7 @@ static void fcc_play(struct fccdev *c, struct file *vf)
 			if (!ret)
 				av_note(a, vf, seq[i].cmd, seq[i].arg);
 			if (debug > 1)
-				pr_info("dmxcsa: video%d %p (ours) ioctl %02x -> %ld\n", a->id, vf,
+				pr_info("dmxcsa: video%d %p (ours) ioctl %02X -> %ld\n", a->id, vf,
 					_IOC_NR(seq[i].cmd), ret);
 		}
 		up_write(&av_sem);
@@ -7846,7 +7846,7 @@ static void fcc_play(struct fccdev *c, struct file *vf)
 		st_fcc_taken++;
 		c->played = true;
 		ahead_go(c->node);
-		say("demux%d: picture pid %04x taken off the fast channel change",
+		say("demux%d: picture pid %04X taken off the fast channel change",
 		    c->node, c->vpid);
 	}
 	fput(vf);
@@ -7923,7 +7923,7 @@ static long fcc_ioctl_hook(struct file *f, unsigned int cmd, unsigned long arg)
 	mutex_lock(&fcc_mtx);
 	c = fcc_of(f, true);
 	if (debug > 1)
-		pr_info("dmxcsa: fcc %p ioctl %u arg %lx\n", f, cmd, arg);
+		pr_info("dmxcsa: fcc %p ioctl %u arg %lX\n", f, cmd, arg);
 
 	switch (cmd) {
 	case FCC_DECODER_START:
@@ -8053,7 +8053,7 @@ static void fcc_work_fn(struct work_struct *w)
 			c->given_up = true;
 			if (!fcc_orig(c->f, FCC_DECODER_START, 0))
 				c->driving = true;
-			say("tuner %d pid %04x: not ours, picture given back to the fast channel change",
+			say("tuner %d pid %04X: not ours, picture given back to the fast channel change",
 			    c->fe, c->vpid);
 			continue;
 		}
@@ -8065,7 +8065,7 @@ static void fcc_work_fn(struct work_struct *w)
 				c->given_up = true;
 				if (!fcc_orig(c->f, FCC_DECODER_START, 0))
 					c->driving = true;
-				say("tuner %d pid %04x: picture left to the fast channel change", c->fe, c->vpid);
+				say("tuner %d pid %04X: picture left to the fast channel change", c->fe, c->vpid);
 			}
 		} else if (c->driving) {
 			vf = fcc_take(c, true);
@@ -8309,7 +8309,7 @@ static void ahead_plan(void)
 			a->vpid = want[j].vpid;
 			a->early = want[j].early;
 			if (debug)
-				say("demux%d: picture pid %04x %s", a->node, a->vpid,
+				say("demux%d: picture pid %04X %s", a->node, a->vpid,
 				    a->early ? "read from its start" : "kept ready");
 		}
 		a->npid = npid;
@@ -9044,7 +9044,7 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 		unsigned int fps = 0;
 		int first = l->decs ? __ffs(l->decs) : -1;
 
-		len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d sid=0x%04x role=%s dec=",
+		len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d sid=0x%04X role=%s dec=",
 				 l->node, l->sid, l->reader ? "dvr" :
 				 (l->decs & 1) ? "main" : l->decs ? "pip" : "main");
 		if (!l->decs)
@@ -9070,7 +9070,7 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
 		for (j = 0; j < 32; j++)
 			if (l->decs & (1U << j))
-				len += scnprintf(buf + len, PAGE_SIZE - len, "%s0x%04x",
+				len += scnprintf(buf + len, PAGE_SIZE - len, "%s0x%04X",
 						 j == first ? "" : ",", j < 8 ? l->dsid[j] : 0);
 		/* ecm: per decoder as dec= lists them, for a reader its service */
 		len += scnprintf(buf + len, PAGE_SIZE - len, " ecm=");
@@ -9409,7 +9409,7 @@ static void show_sids(struct seq_file *m)
 			else
 				seq_puts(m, "decoder -  ");
 			if (sid)
-				seq_printf(m, "0x%04x  ", sid);
+				seq_printf(m, "0x%04X  ", sid);
 			else
 				seq_puts(m, "-       ");
 			sid_ecm(ca, sizeof(ca), node, sid, " ", NULL);
@@ -9479,7 +9479,7 @@ static void show_service(struct seq_file *m, int npaths, const char *video)
 	seq_printf(m, "even %llu, odd %llu", d.cw[0], d.cw[1]);
 	s = slot_main();
 	if (s && s->mode_known)
-		seq_printf(m, ", table 0x%02x", s->ecm_mode);
+		seq_printf(m, ", table 0x%02X", s->ecm_mode);
 	else if (s)
 		seq_puts(m, ", table wait");
 	seq_printf(m, " (%llu probe%s)\n", d.probes, d.probes == 1 ? "" : "s");
@@ -9570,7 +9570,7 @@ static void show_decoders(struct seq_file *m)
 			seq_puts(m, CONT);
 		first = false;
 		snprintf(b, sizeof(b), "demux%d", dec[i].node);
-		seq_printf(m, "%-6s  %04x  ", b, dec[i].par.pid);
+		seq_printf(m, "%-6s  %04X  ", b, dec[i].par.pid);
 		seq_printf(m, "%-9s %s", pes_name(dec[i].par.pes_type, b, sizeof(b)),
 			   dec[i].running ? "running" : "stopped");
 		if (dec[i].sh && path_of(dec[i].node))
@@ -9588,7 +9588,7 @@ static void show_decoders(struct seq_file *m)
 		 * under, and whoever holds it may wait for the lock */
 		for (i = 0; debug && i < MAX_FCC; i++)
 			if (fcc[i].f && fcc[i].vpid > 0)
-				seq_printf(m, CONT "tuner %d pid %04x %s\n", fcc[i].fe, fcc[i].vpid,
+				seq_printf(m, CONT "tuner %d pid %04X %s\n", fcc[i].fe, fcc[i].vpid,
 					   fcc[i].taken ? "taken over" :
 					   fcc[i].pending ? "waiting for the decoder" :
 					   fcc[i].driving ? "on the decoder" : "kept ready");
@@ -9635,7 +9635,7 @@ static void show_readers(struct seq_file *m)
 				   line_used(&p->line) >> 10, p->line.size >> 10, p->line.dropped);
 		sid = rdr_sid(i);
 		if (sid)
-			seq_printf(m, ", service 0x%04x", sid);
+			seq_printf(m, ", service 0x%04X", sid);
 		seq_puts(m, first ? "  (recordings, timeshift, streams)\n" : "\n");
 		first = false;
 	}
@@ -9679,12 +9679,12 @@ static void show_slots(struct seq_file *m)
 		if (!alt)
 			seq_puts(m, "table -    ");
 		else if (s->mode_known)
-			seq_printf(m, "table 0x%02x ", s->ecm_mode);
+			seq_printf(m, "table 0x%02X ", s->ecm_mode);
 		else
 			seq_puts(m, "table wait ");
 		pb[0] = 0;
 		for (j = 0; j < s->npid; j++)
-			len += snprintf(pb + len, sizeof(pb) - len, j ? " %04x" : "%04x", s->pid[j]);
+			len += snprintf(pb + len, sizeof(pb) - len, j ? " %04X" : "%04X", s->pid[j]);
 		seq_printf(m, " %-*s  ", pidw, pb);
 		snprintf(b, sizeof(b), "%llu/%llu", s->pkts_done, s->pkts_in);
 		seq_printf(m, "%*s\n", pktw, b);

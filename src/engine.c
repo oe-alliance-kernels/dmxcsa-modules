@@ -649,7 +649,7 @@ static void bad_tell(struct engine *e, const struct slot *s, int p, const u8 *hd
 		if (!opens[0])
 			snprintf(opens, sizeof(opens), " none");
 	}
-	pr_info("dmxcsa: %s: bad pes start: pid %04x %s, word in force %lld ms old%s, slot's newest %u ms old%s; output in %s period for %lld ms (this parity's began %lld ms ago), turning %d/%u, opened %d, waiting %d; opens with:%s; bytes %02x %02x %02x %02x\n",
+	pr_info("dmxcsa: %s: bad pes start: pid %04X %s, word in force %lld ms old%s, slot's newest %u ms old%s; output in %s period for %lld ms (this parity's began %lld ms ago), turning %d/%u, opened %d, waiting %d; opens with:%s; bytes %02X %02X %02X %02X\n",
 		e->dec ? "decoder" : "reader", ts_pid(hdr), p ? "odd" : "even",
 		ms_ago(st->cw_ns, now), st->live ? "" : " (none)",
 		jiffies_to_msecs(jiffies - jif),
@@ -805,12 +805,12 @@ static void find_table(struct engine *e, struct slot *s, const u8 *pkt, int off,
 		s->probe_next = (s->probe_next + i) % N_ECM_MODES;
 		spin_unlock_irqrestore(&slotlock, flags);
 		retable(e, mode);
-		say("key table found: ecm_mode=0x%02x (after %u attempt%s)",
+		say("key table found: ecm_mode=0x%02X (after %u attempt%s)",
 		    mode, i + 1, i ? "s" : "");
 		return;
 	}
 	if (debug)
-		say("no key table opens pid %04x yet", ts_pid(pkt));
+		say("no key table opens pid %04X yet", ts_pid(pkt));
 }
 
 /* the register in force has to prove itself on the first judgable payload of
@@ -903,7 +903,7 @@ static void probe_period_key(struct engine *e, struct slot *s, int parity,
 	if (bad)
 		dmxcsa_event(DMXCSA_EV_BADCW, slot_dmx(s));
 	if (bad && (++e->bad_reports <= 20 || !(e->bad_reports % 100)))
-		say("%s cw does not open this period, pid %04x", name, pid);
+		say("%s cw does not open this period, pid %04X", name, pid);
 }
 
 /* the parity of a packet that is the slot's to descramble, -1 for any other */
