@@ -2122,6 +2122,9 @@ struct pbpath {
 	struct stm_mark mark;		/* sh4 only, see stm_pti_mark() */
 	struct pbwait wait;		/* for a word that is late, see path_gate() */
 	struct pbhold hold;		/* its decoders paused meanwhile, see hold_fn() */
+	u64 start_ns;			/* when it came up, see outputs_show() */
+	u64 bytes;			/* what went through it */
+	u64 werrs;			/* writes to the decoder that failed */
 };
 
 struct nodedelay {
@@ -2135,6 +2138,253 @@ struct nodedelay {
 };
 
 static struct nodedelay nd[MAX_NODES];
+
+/*
+ * The pmt section filters others have set, see sid_note(): enigma2 reads the
+ * pmts of further services of the transponder now and then, while the one of
+ * the service it plays runs on for as long as it plays.
+ */
+#define MAX_PMTF	32
+#define PMT_PIDS	24
+#define PMT_CAS		8
+struct pmtf {
+	struct file *f;
+	int node;
+	u16 sid;
+	bool running;
+	bool once;			/* ends by itself after a section: does not tell */
+	u64 ns;				/* when it was set */
+};
+static struct pmtf pmtf[MAX_PMTF];
+
+/* the pids the last pmt read of a service on a node named, see pmt_read():
+ * enigma2 reads a pmt once and then waits on another filter for a new version */
+struct pmtc {
+	int node;
+	u16 sid;
+	u16 es[PMT_PIDS];
+	int nes;
+	u32 ca[PMT_CAS];		/* ca system << 16 | ecm pid, as the pmt lists them */
+	int nca;
+	u64 ns;
+};
+static struct pmtc pmtc[MAX_PMTF];
+static DEFINE_SPINLOCK(pmtlock);
+
+/* the service a node plays: the program number of the oldest pmt filter on it
+ * that still runs, 0 = not known */
+static u16 node_sid(int node)
+{
+	unsigned long flags;
+	u64 best = ~0ULL;
+	u16 sid = 0;
+	int i;
+
+	spin_lock_irqsave(&pmtlock, flags);
+	for (i = 0; i < MAX_PMTF; i++)
+		if (pmtf[i].f && pmtf[i].node == node && pmtf[i].running && !pmtf[i].once &&
+		    pmtf[i].ns < best) {
+			best = pmtf[i].ns;
+			sid = pmtf[i].sid;
+		}
+	spin_unlock_irqrestore(&pmtlock, flags);
+	return sid;
+}
+
+/* a file's pmt filter is set (sid >= 0), started or stopped (sid -1 with
+ * running as it is now), or goes (f only, sid -2) */
+static void pmtf_note(struct file *f, int node, int sid, bool running, bool once)
+{
+	unsigned long flags;
+	int i, free = -1;
+
+	spin_lock_irqsave(&pmtlock, flags);
+	for (i = 0; i < MAX_PMTF; i++) {
+		if (pmtf[i].f == f)
+			break;
+		if (!pmtf[i].f && free < 0)
+			free = i;
+	}
+	if (i == MAX_PMTF) {
+		if (sid < 0 || free < 0)
+			goto out;
+		i = free;
+	}
+	if (sid == -2) {
+		pmtf[i].f = NULL;
+	} else if (sid >= 0) {
+		pmtf[i].f = f;
+		pmtf[i].node = node;
+		pmtf[i].sid = sid;
+		pmtf[i].running = running;
+		pmtf[i].once = once;
+		pmtf[i].ns = ktime_get_ns();
+	} else {
+		pmtf[i].running = running;
+	}
+out:
+	spin_unlock_irqrestore(&pmtlock, flags);
+}
+
+/*
+ * What enigma2 reads from a pmt filter: the section names the pids of the
+ * service, so a decoder's pid tells which service it plays when more than
+ * one runs on a node - a picture in picture on the transponder of the main
+ * one.
+ */
+/* the ca descriptors in a pmt's descriptor loop, each pair once */
+static void pmt_ca(const u8 *d, int len, u32 *ca, int *n)
+{
+	int pos = 0, i;
+
+	while (pos + 2 <= len && pos + 2 + d[pos + 1] <= len) {
+		if (d[pos] == 0x09 && d[pos + 1] >= 4) {
+			u32 v = (u32)d[pos + 2] << 24 | (u32)d[pos + 3] << 16 |
+				(d[pos + 4] & 0x1f) << 8 | d[pos + 5];
+
+			for (i = 0; i < *n && ca[i] != v; i++)
+				;
+			if (i == *n && *n < PMT_CAS)
+				ca[(*n)++] = v;
+		}
+		pos += 2 + d[pos + 1];
+	}
+}
+
+/* does a pmt filter still run for the service of a cache entry; under pmtlock */
+static bool pmtc_live(const struct pmtc *c)
+{
+	int i;
+
+	for (i = 0; c->nes && i < MAX_PMTF; i++)
+		if (pmtf[i].f && pmtf[i].node == c->node && pmtf[i].sid == c->sid &&
+		    pmtf[i].running && !pmtf[i].once)
+			return true;
+	return false;
+}
+
+/* is a the better entry to give up than b; under pmtlock */
+static bool pmtc_older(const struct pmtc *a, const struct pmtc *b)
+{
+	bool la = pmtc_live(a), lb = pmtc_live(b);
+
+	return la != lb ? lb : a->ns < b->ns;
+}
+
+static void pmt_read(struct file *f, const char __user *ubuf, size_t len)
+{
+	unsigned long flags;
+	u16 es[PMT_PIDS];
+	u32 ca[PMT_CAS];
+	int i, n = 0, nca = 0, pos, end, sid, l;
+	u8 *b;
+
+	spin_lock_irqsave(&pmtlock, flags);
+	for (i = 0; i < MAX_PMTF && pmtf[i].f != f; i++)
+		;
+	spin_unlock_irqrestore(&pmtlock, flags);
+	if (i == MAX_PMTF || len < 16)
+		return;
+	len = min_t(size_t, len, 1024);
+	b = kmalloc(len, GFP_KERNEL);
+	if (!b)
+		return;
+	if (copy_from_user(b, ubuf, len) || b[0] != 0x02)
+		goto out;
+	end = min_t(int, 3 + (((b[1] & 0x0f) << 8) | b[2]) - 4, len);
+	sid = (b[3] << 8) | b[4];
+	es[n++] = ((b[8] & 0x1f) << 8) | b[9];		/* the pcr */
+	l = ((b[10] & 0x0f) << 8) | b[11];
+	if (12 + l <= end)
+		pmt_ca(b + 12, l, ca, &nca);
+	pos = 12 + l;
+	while (pos + 5 <= end && n < PMT_PIDS) {
+		es[n++] = ((b[pos + 1] & 0x1f) << 8) | b[pos + 2];
+		l = ((b[pos + 3] & 0x0f) << 8) | b[pos + 4];
+		if (pos + 5 + l <= end)
+			pmt_ca(b + pos + 5, l, ca, &nca);
+		pos += 5 + l;
+	}
+	spin_lock_irqsave(&pmtlock, flags);
+	if (pmtf[i].f == f && pmtf[i].sid == sid) {
+		struct pmtc *c = NULL;
+		int j;
+
+		/* its own entry, else the oldest no filter runs for any more: the
+		 * pmts of the other services of a transponder come and go, the one
+		 * of a service that plays was read once */
+		for (j = 0; j < MAX_PMTF; j++)
+			if (pmtc[j].nes && pmtc[j].node == pmtf[i].node && pmtc[j].sid == sid) {
+				c = &pmtc[j];
+				break;
+			} else if (!c || pmtc_older(&pmtc[j], c)) {
+				c = &pmtc[j];
+			}
+		c->node = pmtf[i].node;
+		c->sid = sid;
+		memcpy(c->es, es, n * sizeof(es[0]));
+		c->nes = n;
+		memcpy(c->ca, ca, nca * sizeof(ca[0]));
+		c->nca = nca;
+		c->ns = ktime_get_ns();
+	}
+	spin_unlock_irqrestore(&pmtlock, flags);
+out:
+	kfree(b);
+}
+
+/* the service on a node whose pmt names the pid, 0 = none does */
+static u16 pid_sid(int node, int pid)
+{
+	unsigned long flags;
+	u16 sid = 0;
+	int i, j;
+
+	spin_lock_irqsave(&pmtlock, flags);
+	/* among the services a pmt filter still runs for */
+	for (i = 0; i < MAX_PMTF && !sid; i++) {
+		if (!pmtc[i].nes || pmtc[i].node != node)
+			continue;
+		for (j = 0; j < pmtc[i].nes && pmtc[i].es[j] != pid; j++)
+			;
+		if (j == pmtc[i].nes)
+			continue;
+		for (j = 0; j < MAX_PMTF; j++)
+			if (pmtf[j].f && pmtf[j].node == node && pmtf[j].sid == pmtc[i].sid &&
+			    pmtf[j].running && !pmtf[j].once) {
+				sid = pmtc[i].sid;
+				break;
+			}
+	}
+	spin_unlock_irqrestore(&pmtlock, flags);
+	return sid;
+}
+
+/* the ca system and ecm pid pairs of a service's last pmt on a node, as
+ * outputs_show() lists them, "" = none known */
+static int sid_ecm(char *b, size_t size, int node, u16 sid, const char *sep, bool *found)
+{
+	unsigned long flags;
+	int i, j, len = 0;
+
+	if (size)
+		b[0] = 0;
+	if (found)
+		*found = false;
+	if (!sid)
+		return 0;
+	spin_lock_irqsave(&pmtlock, flags);
+	for (i = 0; i < MAX_PMTF; i++)
+		if (pmtc[i].nes && pmtc[i].node == node && pmtc[i].sid == sid)
+			break;
+	if (found)
+		*found = i < MAX_PMTF;
+	for (j = 0; i < MAX_PMTF && j < pmtc[i].nca; j++)
+		len += scnprintf(b + len, size - len, "%s%04x:%04x", j ? sep : "",
+				 pmtc[i].ca[j] >> 16, pmtc[i].ca[j] & 0x1fff);
+	spin_unlock_irqrestore(&pmtlock, flags);
+	return len;
+}
 
 /* the decoder's playback path on a node, while it runs on a shadow */
 static struct pbpath *live_of(int node)
@@ -2277,6 +2527,7 @@ static struct pbpath *path_new(int node, bool decoder)
 		return NULL;
 	p->node = node;
 	p->decoder = decoder;
+	p->start_ns = ktime_get_ns();
 
 	if (!n->paths++ && !delay_keep) {
 		int want = READ_ONCE(delay);
@@ -2423,6 +2674,7 @@ static void path_run(struct pbpath *p, u8 *data, size_t len)
 	u64 t = ktime_get_ns();
 	int i, late;
 
+	p->bytes += len;
 	p->mark.lag_ms = p->delayed ? nd[p->node].ms : 0;
 	stm_pti_mark(&p->mark, data, len);
 	for (i = 0; i < MAX_SLOTS; i++) {
@@ -3675,6 +3927,8 @@ static void feed_one(struct dpath *dp, struct file **dvr, int sh, const char *b,
 		drop_note(dp->node, DROP_FURTHER, 1, n - done, 0, 0);
 	} else {
 		st_werrs++;
+		if (dp->live)
+			dp->live->werrs++;
 		drop_note(dp->node, DROP_WRITE, 1, n - done, (int)w, 0);
 		st_werr_last = *dvr ? (long)w : -EBADF;
 		/* the node was set to a tuner behind our back */
@@ -6504,6 +6758,8 @@ static ssize_t dmx_read_hook(struct file *f, char __user *ubuf, size_t len,
 		ret = dmx_read_orig(f, ubuf, len, pos);
 		if (ts && ret > 0)
 			shr_unmap(f, ubuf, ret);
+		else if (ret > 0)
+			pmt_read(f, ubuf, ret);
 		ret = rdr_through(f, ubuf, len, ret, &pending);
 		/* a blocking reader waits until something is due */
 		if (ret != -EAGAIN || (f->f_flags & O_NONBLOCK) || !pending)
@@ -6610,6 +6866,32 @@ static void pes_gone(int node, int pid, const char *how)
 		}
 }
 
+/*
+ * The service a node plays: enigma2 and Neutrino set a section filter for the
+ * service's pmt on its demux, table 0x02 with the program number in the two
+ * bytes that follow, and keep it running while the service plays. Any other
+ * filter set on the file ends what it noted.
+ */
+static void sid_note(struct file *f, unsigned long arg)
+{
+	struct dmx_sct_filter_params p;
+	int node = node_of(f);
+
+	if (node < 0 || node >= MAX_NODES ||
+	    copy_from_user(&p, (void __user *)arg, sizeof(p)) ||
+	    p.filter.filter[0] != 0x02 || p.filter.mask[0] != 0xff ||
+	    p.filter.mask[1] != 0xff || p.filter.mask[2] != 0xff) {
+		pmtf_note(f, -1, -2, false, false);
+		return;
+	}
+	pmtf_note(f, node, (p.filter.filter[1] << 8) | p.filter.filter[2],
+		  p.flags & DMX_IMMEDIATE_START, p.flags & DMX_ONESHOT);
+	if (debug)
+		say("demux%d: pmt filter, pid %04x, service %02x%02x%s (%s)", node, p.pid,
+		    p.filter.filter[1], p.filter.filter[2],
+		    p.flags & DMX_ONESHOT ? ", once" : "", current->comm);
+}
+
 /* somebody else's call on a demux file, before (old) and after it is made */
 static void pes_note(struct file *f, unsigned int cmd, unsigned long arg, int old)
 {
@@ -6623,6 +6905,7 @@ static void pes_note(struct file *f, unsigned int cmd, unsigned long arg, int ol
 		old = -1;
 	switch (cmd) {
 	case DMX_SET_PES_FILTER:
+		pmtf_note(f, -1, -2, false, false);
 		if (!copy_from_user(&p, (void __user *)arg, sizeof(p)))
 			pid = p.pid;
 		pes_set(f, pid);
@@ -6632,6 +6915,7 @@ static void pes_note(struct file *f, unsigned int cmd, unsigned long arg, int ol
 	case DMX_SET_FILTER:
 		pes_set(f, -1);
 		pes_gone(node_of(f), old, "set to sections");
+		sid_note(f, arg);
 		break;
 	}
 }
@@ -7015,6 +7299,8 @@ static long dmx_ioctl_hook(struct file *f, unsigned int cmd, unsigned long arg)
 		ret = dmx_orig(f, cmd, arg);
 	if (cmd == DMX_SET_PES_FILTER || cmd == DMX_SET_FILTER)
 		pes_note(f, cmd, arg, old);
+	if ((cmd == DMX_START || cmd == DMX_STOP) && !ret)
+		pmtf_note(f, -1, -1, cmd == DMX_START, false);
 	if (cmd == DMX_SET_PES_FILTER || cmd == DMX_ADD_PID || cmd == DMX_REMOVE_PID ||
 	    cmd == DMX_SET_FILTER)
 		rdr_pids_after(f, cmd, arg, ret);
@@ -7039,6 +7325,7 @@ static int dmx_release_hook(struct inode *ino, struct file *f)
 	pid = pes_pid(f);
 	rnode = tap_as_recording ? rdr_node(f) : -1;
 	user_drop(f);
+	pmtf_note(f, -1, -2, false, false);
 	rdr_track(f, false);
 	shr_note(f, -1, -1, false, false);
 	if (dec_find(f)) {
@@ -8588,6 +8875,188 @@ static void video_text(char *out, size_t size)
 		scnprintf(out + len, size - len, ", %u fps", fr / 1000);
 }
 
+/*
+ * /sys/module/dmxcsa/outputs: a line for each path that runs, for a monitor to
+ * go through them one by one. The decoders' paths first, then those of the
+ * readers (recordings, timeshift, streams). Only key=value after the node;
+ * new keys only ever go at the end. The numbers are the path's own, since it
+ * came up: a path per service and decoder, or per reader.
+ *
+ *   sid     the program number its node was told, 0x0000 = not known
+ *   role    main: it feeds decoder 0, pip: another one, dvr: a reader
+ *   dec     the decoders it feeds, - for none
+ *   video   that decoder's picture as its driver files tell, - for none
+ *   decsid  the service of each decoder, as dec= lists them
+ *   ecm     ca system:ecm pid pairs from the pmt, / between them; a group per
+ *           decoder as dec= lists them, for a reader one for its service;
+ *           an empty group = none known, - for none at all
+ */
+struct pathline {
+	int node;
+	u16 sid;
+	unsigned int decs;		/* bits: the decoders it feeds */
+	u16 dsid[8];			/* the service of each, 0 = not known */
+	bool reader;
+	struct engine_count c;
+	u64 bytes, werrs, dropped, since_ms;
+	int delay;
+	bool automatic;
+};
+
+#define PATHLINES	(MAX_PATHS + MAX_RDR)
+
+/* the picture of one decoder, read without the lock */
+static int path_video(char *b, size_t n, int id, unsigned int *fps)
+{
+	char f[40];
+	unsigned int x, y;
+
+	*fps = 0;
+#ifdef CONFIG_AMLOGIC_DRIVER
+	if (id)
+		return scnprintf(b, n, "-");
+	x = file_uint("/sys/class/video/frame_width", 10);
+	y = file_uint("/sys/class/video/frame_height", 10);
+#else
+	snprintf(f, sizeof(f), "/proc/stb/vmpeg/%d/xres", id);
+	x = file_uint(f, 16);
+	snprintf(f, sizeof(f), "/proc/stb/vmpeg/%d/yres", id);
+	y = file_uint(f, 16);
+#endif
+	if (!x || !y)
+		return scnprintf(b, n, "-");
+	snprintf(f, sizeof(f), "/proc/stb/vmpeg/%d/framerate", id);
+	*fps = file_uint(f, 10) / 1000;
+	snprintf(f, sizeof(f), "/proc/stb/vmpeg/%d/progressive", id);
+	return scnprintf(b, n, "%ux%u%c", x, y, file_uint(f, 16) ? 'p' : 'i');
+}
+
+/* the service whose pmt names one of a reader's pids, else the oldest pmt
+ * filter running on its node, 0 = not known; under the lock */
+static u16 rdr_sid(int i)
+{
+	u16 sid = 0;
+	int j;
+
+	for (j = 0; j < rdr[i].npid && !sid; j++)
+		sid = pid_sid(rdr[i].node, rdr[i].pid[j]);
+	return sid ? sid : node_sid(rdr[i].node);
+}
+
+/* under the lock */
+static void pathline_fill(struct pathline *l, struct pbpath *p, u64 now)
+{
+	int i;
+
+	l->node = p->node;
+	l->sid = node_sid(p->node);
+	for (i = 0; i < MAX_SLOTS; i++)
+		engine_count_add(p->eng[i], &l->c);
+	l->bytes = p->bytes;
+	l->werrs = p->werrs;
+	l->dropped = p->delayed ? p->line.dropped : 0;
+	l->since_ms = div_u64(now - p->start_ns, NSEC_PER_MSEC);
+	l->delay = nd[p->node].ms;
+	l->automatic = nd[p->node].automatic;
+}
+
+static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNER *k,
+			  char *buf)
+{
+	struct pathline *ls = kcalloc(PATHLINES, sizeof(*ls), GFP_KERNEL);
+	u64 now = ktime_get_ns();
+	int i, j, n = 0, len = 0, mark;
+
+	if (!ls)
+		return -ENOMEM;
+	mutex_lock(&lock);
+	for (i = 0; i < MAX_PATHS && n < PATHLINES; i++) {
+		struct dpath *dp = &paths[i];
+
+		if (dp->node < 0 || !dp->live)
+			continue;
+		pathline_fill(&ls[n], dp->live, now);
+		for (j = 0; j < MAX_DEC; j++) {
+			int id = dec[j].par.pes_type / 5;
+
+			if (!dec[j].f || dec[j].node != dp->node || dec[j].par.pes_type % 5 > 1 ||
+			    id >= 32)
+				continue;
+			ls[n].decs |= 1U << id;
+			if (id < 8 && !ls[n].dsid[id])
+				ls[n].dsid[id] = pid_sid(dp->node, dec[j].par.pid);
+		}
+		/* the service of its first decoder, where its pmt tells */
+		if (ls[n].decs && __ffs(ls[n].decs) < 8 && ls[n].dsid[__ffs(ls[n].decs)])
+			ls[n].sid = ls[n].dsid[__ffs(ls[n].decs)];
+		n++;
+	}
+	for (i = 0; i < MAX_RDR && n < PATHLINES; i++) {
+		if (!rdr[i].f || !rdr[i].p)
+			continue;
+		pathline_fill(&ls[n], rdr[i].p, now);
+		ls[n].reader = true;
+		ls[n].sid = rdr_sid(i);
+		n++;
+	}
+	mutex_unlock(&lock);
+
+	for (i = 0; i < n; i++) {
+		struct pathline *l = &ls[i];
+		unsigned int fps = 0;
+		int first = l->decs ? __ffs(l->decs) : -1;
+
+		len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d sid=0x%04x role=%s dec=",
+				 l->node, l->sid, l->reader ? "dvr" :
+				 (l->decs & 1) ? "main" : l->decs ? "pip" : "main");
+		if (!l->decs)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		for (j = 0; j < 32; j++)
+			if (l->decs & (1U << j))
+				len += scnprintf(buf + len, PAGE_SIZE - len, "%s%d",
+						 j == first ? "" : ",", j);
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+				 " scrambled=%llu descrambled=%llu nokey=%llu pesbad=%llu"
+				 " bytes=%llu werrs=%llu dropped=%llu even=%llu odd=%llu"
+				 " delay=%d auto=%d video=",
+				 l->c.scrambled, l->c.descrambled, l->c.nokey, l->c.pes_bad,
+				 l->bytes, l->werrs, l->dropped, l->c.cw[0], l->c.cw[1],
+				 l->delay, l->automatic);
+		if (first >= 0)
+			len += path_video(buf + len, PAGE_SIZE - len, first, &fps);
+		else
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		len += scnprintf(buf + len, PAGE_SIZE - len, " fps=%u since=%llu decsid=",
+				 fps, l->since_ms);
+		if (!l->decs)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		for (j = 0; j < 32; j++)
+			if (l->decs & (1U << j))
+				len += scnprintf(buf + len, PAGE_SIZE - len, "%s0x%04x",
+						 j == first ? "" : ",", j < 8 ? l->dsid[j] : 0);
+		/* ecm: per decoder as dec= lists them, for a reader its service */
+		len += scnprintf(buf + len, PAGE_SIZE - len, " ecm=");
+		mark = len;
+		if (l->reader)
+			len += sid_ecm(buf + len, PAGE_SIZE - len, l->node, l->sid, "/", NULL);
+		for (j = 0; j < 32 && !l->reader; j++)
+			if (l->decs & (1U << j)) {
+				if (j != first)
+					len += scnprintf(buf + len, PAGE_SIZE - len, ",");
+				if (j < 8)
+					len += sid_ecm(buf + len, PAGE_SIZE - len, l->node,
+						       l->dsid[j], "/", NULL);
+			}
+		if (len == mark)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		len += scnprintf(buf + len, PAGE_SIZE - len, "\n");
+	}
+	kfree(ls);
+	return len;
+}
+
+static struct module_attribute outputs_attr = __ATTR_RO(outputs);
+
 /* the share of one core the threads ran over a span, to a tenth, for a
  * section's heading */
 static void seq_cpu(struct seq_file *m, u64 worker_ns, u64 reader_ns, u64 span)
@@ -9565,6 +10034,8 @@ static int __init dmxcsa_init(void)
 		pr_warn("dmxcsa: /sys/module/dmxcsa/badcw is missing\n");
 	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &drops_attr.attr))
 		pr_warn("dmxcsa: /sys/module/dmxcsa/drops is missing\n");
+	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &outputs_attr.attr))
+		pr_warn("dmxcsa: /sys/module/dmxcsa/outputs is missing\n");
 
 	find_big_cpus();
 	for (i = 0; i < MAX_PATHS; i++) {
@@ -9590,6 +10061,7 @@ static int __init dmxcsa_init(void)
 		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &latecw_attr.attr);
 		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &badcw_attr.attr);
 		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &drops_attr.attr);
+		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &outputs_attr.attr);
 		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &active_attr.attr);
 		remove_proc_entry("dmxcsa", NULL);
 		unhook_fcc();

@@ -405,6 +405,12 @@ struct engine *engine_new(int slot);
 void engine_free(struct engine *e);
 /* at unload, once no engine is left */
 void engine_exit(void);
+/* what one descrambler counted since it was made, see outputs_show() */
+struct engine_count {
+	u64 scrambled, descrambled, nokey, pes_ok, pes_bad;
+	u64 cw[2];			/* words taken in, even and odd */
+};
+void engine_count_add(const struct engine *e, struct engine_count *sum);
 /* keep_unopened: towards a decoder a period nothing opens stays marked as it
  * came, so the decoder skips it; a file wants the hole blanked. */
 void engine_descramble(struct engine *e, u8 *data, size_t len, bool keep_unopened);
