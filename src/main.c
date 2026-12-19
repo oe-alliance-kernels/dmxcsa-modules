@@ -2134,6 +2134,9 @@ struct pbpath {
 	u64 start_ns;			/* when it came up, see outputs_show() */
 	u64 bytes;			/* what went through it */
 	u64 werrs;			/* writes to the decoder that failed */
+	/* the counts of the paths before it for the same service, see path_free() */
+	struct engine_count base;
+	u64 dropped_base;
 };
 
 struct nodedelay {
@@ -2147,6 +2150,18 @@ struct nodedelay {
 };
 
 static struct nodedelay nd[MAX_NODES];
+
+/*
+ * The counts of a node's last decoder path, for one set up anew for the same
+ * service - after a dark period, or as the shadow moved - to go on with.
+ */
+struct pathcarry {
+	bool valid;
+	u64 start_ns, bytes, werrs, dropped;
+	struct engine_count c;
+};
+
+static struct pathcarry carry[MAX_NODES];
 
 /*
  * The pmt section filters others have set, see sid_note(): enigma2 reads the
@@ -2713,6 +2728,15 @@ static struct pbpath *path_new(int node, bool decoder)
 	p->node = node;
 	p->decoder = decoder;
 	p->start_ns = ktime_get_ns();
+	if (decoder && delay_keep && carry[node].valid) {
+		p->start_ns = carry[node].start_ns;
+		p->bytes = carry[node].bytes;
+		p->werrs = carry[node].werrs;
+		p->dropped_base = carry[node].dropped;
+		p->base = carry[node].c;
+	}
+	if (decoder)
+		carry[node].valid = false;
 
 	if (!n->paths++ && !delay_keep) {
 		int want = READ_ONCE(delay);
@@ -2748,6 +2772,18 @@ static void path_free(struct pbpath *p)
 		cancel_delayed_work_sync(&p->hold.dw);
 		if (p->hold.which)
 			hold_decoders(p->node, p->hold.which, false);
+	}
+	if (p->decoder) {
+		struct pathcarry *c = &carry[p->node];
+
+		c->start_ns = p->start_ns;
+		c->bytes = p->bytes;
+		c->werrs = p->werrs;
+		c->dropped = p->dropped_base + (p->delayed ? p->line.dropped : 0);
+		c->c = p->base;
+		for (i = 0; i < MAX_SLOTS; i++)
+			engine_count_add(p->eng[i], &c->c);
+		c->valid = true;
 	}
 	for (i = 0; i < MAX_SLOTS; i++)
 		engine_free(p->eng[i]);
@@ -9260,6 +9296,7 @@ static void pathline_fill(struct pathline *l, struct pbpath *p, u64 now)
 	l->node = p->node;
 	l->sid = node_sid(p->node);
 	l->key = -1;
+	l->c = p->base;
 	for (i = 0; i < MAX_SLOTS; i++) {
 		engine_count_add(p->eng[i], &l->c);
 		if (l->key < 0)
@@ -9267,7 +9304,7 @@ static void pathline_fill(struct pathline *l, struct pbpath *p, u64 now)
 	}
 	l->bytes = p->bytes;
 	l->werrs = p->werrs;
-	l->dropped = p->delayed ? p->line.dropped : 0;
+	l->dropped = p->dropped_base + (p->delayed ? p->line.dropped : 0);
 	l->since_ms = div_u64(now - p->start_ns, NSEC_PER_MSEC);
 	l->delay = nd[p->node].ms;
 	l->automatic = nd[p->node].automatic;
