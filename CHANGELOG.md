@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.2.0-next1
+
+A test version, for a few receivers only. 2.1.0 stays the latest release.
+Once installed it is listed as 2.2.0~next1.
+
+- New: `/sys/module/dmxcsa/outputs` has a line for each place descrambled
+  data goes to: the main picture, picture in picture, a recording,
+  timeshift or stream, and under DreamOS its own picture in picture and the
+  sound. Each names its channel with transport stream and network, its
+  role, the CA system in use, the control words, the delay, the picture and
+  its counts. The monitor plugin 1.1.0 shows a page for each.
+- `/proc/dmxcsa` names the transport stream, the network and the CA system
+  in use for each decoder, and its own channel for every recording,
+  timeshift and stream.
+- Only the CA system the softcam descrambles with is shown, not every one
+  the channel is sent with.
+- The kernel log lines of late and bad control words and of drops name the
+  demux and the channel.
+- PIDs, channels, CA systems and tables are written in upper case, as the
+  softcam and ecm.info show them.
+- AC3 passed through: the sound no longer skips frames after a late
+  control word raised the delay. The decoders now pause for exactly as long
+  as the delay was raised.
+- Vu+ with fast channel change and a picture in picture: the main picture
+  zapped to a channel on the transponder of the picture in picture could
+  stay black while its sound played.
+
 ## 2.1.0
 
 - A control word that comes late no longer costs a piece of the stream. Live
