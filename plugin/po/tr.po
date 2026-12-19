@@ -33,13 +33,13 @@ msgid "Dropouts"
 msgstr "Kesintiler"
 
 msgid "NOT LOADED"
-msgstr "YÜKLENMEDİ"
+msgstr "YÜKLÜ DEĞİL"
 
 msgid "DISABLED"
 msgstr "DEVRE DIŞI"
 
 msgid "NOT ACTIVE"
-msgstr "ETKİN DEĞİL"
+msgstr "AKTİF DEĞİL"
 
 msgid "DISTURBANCE"
 msgstr "PARAZİT / BOZULMA"
@@ -47,14 +47,17 @@ msgstr "PARAZİT / BOZULMA"
 msgid "NO ERRORS"
 msgstr "HATA YOK"
 
-msgid "UP/DOWN scroll"
-msgstr "YUKARI/AŞAĞI kaydır"
+msgid "scroll"
+msgstr "kaydır"
 
 msgid "OK/EXIT close"
-msgstr "OK/EXIT kapat"
+msgstr "OK / EXIT kapat"
 
-msgid "by %s"
-msgstr "geliştiren: %s"
+msgid "Show CWs"
+msgstr "CW'leri göster"
+
+msgid "Hide CWs"
+msgstr "CW'leri gizle"
 
 msgid "Close"
 msgstr "Kapat"
@@ -74,11 +77,14 @@ msgstr "kapalı"
 msgid "ready"
 msgstr "hazır"
 
+msgid "direct"
+msgstr "doğrudan"
+
 msgid "Decoder"
-msgstr "Dekoder"
+msgstr "Çözücü"
 
 msgid "packets without CW"
-msgstr "CW içermeyen paketler"
+msgstr "CW'siz paketler"
 
 msgid "write errors"
 msgstr "yazma hataları"
@@ -87,7 +93,7 @@ msgid "CWs"
 msgstr "CW'ler"
 
 msgid "ACTIVE"
-msgstr "ETKİN"
+msgstr "AKTİF"
 
 msgid "READY"
 msgstr "HAZIR"
@@ -99,7 +105,7 @@ msgid "disturbance now"
 msgstr "şu an bozulma var"
 
 msgid "in total"
-msgstr "toplamda"
+msgstr "toplam"
 
 msgid "automatic"
 msgstr "otomatik"
@@ -117,7 +123,7 @@ msgid "descrambled"
 msgstr "şifresi çözüldü"
 
 msgid "RAM %s free"
-msgstr "%s boş RAM"
+msgstr "Boş RAM %s"
 
 msgid "dmxcsa is not loaded."
 msgstr "dmxcsa yüklü değil."
@@ -159,25 +165,25 @@ msgid "Enable dmxcsa"
 msgstr "dmxcsa'yı etkinleştir"
 
 msgid "Switches the software descrambling of CSA-ALT channels on or off. Takes effect with the next channel switch."
-msgstr "CSA-ALT kanallarının yazılımsal şifre çözümünü açar veya kapatır. Bir sonraki kanal geçişinde etkinleşir."
+msgstr "CSA-ALT kanallarının yazılımsal şifre çözme özelliğini açar veya kapatır. Bir sonraki kanal değişiminde etkili olur."
 
 msgid "CW delay compensation"
 msgstr "CW gecikme telafisi"
 
 msgid "Compensates for CWs that arrive too late by delaying playback. 'Automatic' starts at a tenth of a second and raises the delay when a CW came too late, up to six seconds. A fixed value is the starting value instead and is raised in the same way when needed. Takes effect with the next channel switch."
-msgstr "Çok geç ulaşan CW'leri oynatmayı geciktirerek telafi eder. 'Otomatik' seçeneği saniyenin onda biri ile başlar ve bir CW çok geç geldiğinde gecikmeyi altı saniyeye kadar artırır. Sabit bir değer ise başlangıç değeri olarak alınır ve gerektiğinde aynı şekilde artırılır. Bir sonraki kanal geçişinde etkinleşir."
+msgstr "Çok geç gelen CW'leri oynatmayı geciktirerek telafi eder. 'Otomatik', saniyenin onda biri ile başlar ve bir CW çok geç geldiğinde gecikmeyi altı saniyeye kadar artırır. Bunun yerine sabit bir değer başlangıç değeri olarak kullanılır ve gerektiğinde aynı şekilde artırılır. Bir sonraki kanal değişiminde etkili olur."
 
 msgid "Decoder start delay"
-msgstr "Dekoder başlangıç gecikmesi"
+msgstr "Çözücü başlangıç gecikmesi"
 
 msgid "Select the delay to buffer descrambled data before starting playback. This can reduce AC3 audio dropouts by ensuring enough data is available when the decoder starts. Higher values are more stable but increase channel switch time."
-msgstr "Oynatmaya başlamadan önce şifresi çözülmüş verilerin arabelleğe alınma gecikmesini seçin. Bu, dekoder başladığında yeterli verinin hazır olmasını sağlayarak AC3 ses kesintilerini azaltabilir. Daha yüksek değerler daha kararlıdır ancak kanal geçiş süresini uzatır."
+msgstr "Oynatmaya başlamadan önce şifresi çözülmüş verileri arabelleğe almak için gecikme süresini seçin. Bu, çözücü başladığında yeterli verinin mevcut olmasını sağlayarak AC3 ses kesintilerini azaltabilir. Daha yüksek değerler daha kararlıdır ancak kanal geçiş süresini uzatır."
 
 msgid "Show CW notifications"
 msgstr "CW bildirimlerini göster"
 
 msgid "Shows a short message on screen when a CW arrives too late or does not open the channel. The details are always written to the debug log."
-msgstr "Bir CW çok geç ulaştığında veya kanalı açmadığında ekranda kısa bir mesaj gösterir. Ayrıntılar her zaman hata ayıklama günlüğüne (debug log) yazılır."
+msgstr "Bir CW çok geç geldiğinde veya kanalı açmadığında ekranda kısa bir mesaj gösterir. Ayrıntılar her zaman hata ayıklama günlüğüne yazılır."
 
 msgid "Yes"
 msgstr "Evet"
@@ -225,16 +231,46 @@ msgid "Test: next CW"
 msgstr "Test: sonraki CW"
 
 msgid "%d ms late"
-msgstr "%d ms gecikmeli"
+msgstr "%d ms geç"
 
 msgid "The next CW arrives late or wrong (BAD) once. Yellow starts the test, the monitor shows the effect."
-msgstr "Bir sonraki CW tek seferlik olarak geç veya hatalı (BAD) gelir. Sarı tuş testi başlatır, izleyici ise etkisini gösterir."
+msgstr "Bir sonraki CW bir kez geç veya hatalı (BAD) gelir. Sarı tuş testi başlatır, izleyici etkisini gösterir."
 
 msgid "Start test"
 msgstr "Testi başlat"
 
 msgid "Test: next CW will be wrong ..."
-msgstr "Test: sonraki CW hatalı gelecek ..."
+msgstr "Test: sonraki CW hatalı olacak ..."
 
 msgid "Test: next CW comes %s ms late ..."
-msgstr "Test: sonraki CW %s ms gecikmeli gelecek ..."
+msgstr "Test: sonraki CW %s ms geç gelecek ..."
+
+msgid "Main picture"
+msgstr "Ana görüntü"
+
+msgid "PiP"
+msgstr "PiP"
+
+msgid "Recording"
+msgstr "Kayıt"
+
+msgid "Stream"
+msgstr "Yayın akışı"
+
+msgid "Timeshift"
+msgstr "Zaman kaydırma"
+
+msgid "Stream/Recording"
+msgstr "Yayın akışı/Kayıt"
+
+msgid "Reader"
+msgstr "Okuyucu"
+
+msgid "Scroll"
+msgstr "Kaydır"
+
+msgid "1 service"
+msgstr "1 kanal"
+
+msgid "%d services"
+msgstr "%d kanal"
