@@ -1392,6 +1392,8 @@ static bool node_has_alt(int node)
  * and where it cannot any more (fixed, or at its ceiling) that is told;
  * "bad" forges it (BA D0 ...), and it stands until the next word of its
  * parity. echo 3000 > /sys/module/dmxcsa/parameters/test_cw
+ * "@demuxN" after either takes only a word of the service on that node, as
+ * outputs names it: echo bad@demux2 > ...
  *
  * Which word the next period needs is not known when one comes: some ca
  * clients write both anew with every ecm, the one not due next again before
@@ -1401,6 +1403,7 @@ static bool node_has_alt(int node)
  */
 static int test_hold_ms;	/* armed: hold the next word this long */
 static bool test_bad;		/* armed: forge the next word */
+static int test_node = -1;	/* armed for the service on this node, -1 any */
 #define HOLD_MAX	4	/* words, should none of them come late */
 static struct {
 	int left;		/* words still to hold, 0 = off */
@@ -1418,30 +1421,66 @@ static struct {
 	u32 epoch;
 } forging;
 
+/* a path or reader runs on the node, as a line of outputs shows it */
+static bool node_shown(int node)
+{
+	bool shown = false;
+	int i;
+
+	mutex_lock(&lock);
+	for (i = 0; i < MAX_PATHS && !shown; i++)
+		shown = paths[i].node == node && paths[i].live;
+	for (i = 0; i < MAX_RDR && !shown; i++)
+		shown = rdr[i].f && rdr[i].p && rdr[i].node == node;
+	mutex_unlock(&lock);
+	return shown;
+}
+
 static int test_cw_set(const char *val, const struct kernel_param *kp)
 {
-	char buf[16], *s;
-	int ms;
+	char buf[24], *s, *at;
+	int ms = 0, node = -1;
+	bool bad;
 
 	strlcpy(buf, val, sizeof(buf));
 	s = strim(buf);
-	if (!strcmp(s, "bad")) {
-		WRITE_ONCE(test_bad, true);
-		return 0;
+	at = strchr(s, '@');
+	if (at) {
+		*at++ = '\0';
+		if (strncmp(at, "demux", 5) || kstrtoint(at + 5, 10, &node) ||
+		    node < 0 || node >= MAX_NODES || !node_shown(node))
+			return -EINVAL;
 	}
-	if (kstrtoint(s, 10, &ms) || ms < 100 || ms > MAX_DELAY_MS)
+	bad = !strcmp(s, "bad");
+	if (!bad && (kstrtoint(s, 10, &ms) || ms < 100 || ms > MAX_DELAY_MS))
 		return -EINVAL;
-	WRITE_ONCE(test_hold_ms, ms);
+	WRITE_ONCE(test_node, node);
+	if (bad)
+		WRITE_ONCE(test_bad, true);
+	else
+		WRITE_ONCE(test_hold_ms, ms);
 	return 0;
 }
 
 static int test_cw_get(char *buf, const struct kernel_param *kp)
 {
+	int len = 0, node = READ_ONCE(test_node);
+
 	if (READ_ONCE(test_bad))
-		return sprintf(buf, "bad\n");
-	if (READ_ONCE(test_hold_ms))
-		return sprintf(buf, "%d\n", test_hold_ms);
-	return sprintf(buf, "\n");
+		len = sprintf(buf, "bad");
+	else if (READ_ONCE(test_hold_ms))
+		len = sprintf(buf, "%d", test_hold_ms);
+	if (len && node >= 0)
+		len += sprintf(buf + len, "@demux%d", node);
+	return len + sprintf(buf + len, "\n");
+}
+
+/* under slotlock: the armed test is for this slot's service */
+static bool test_for(const struct slot *s)
+{
+	int node = READ_ONCE(test_node);
+
+	return s->algo == ALGO_CSA_ALT && s->pkts_in && (node < 0 || slot_dmx(s) == node);
 }
 
 static const struct kernel_param_ops test_cw_ops = {
@@ -1458,7 +1497,7 @@ static void fake_word(const struct slot *s, int p, u8 *cw)
 			     forging.epoch != s->epoch))
 		WRITE_ONCE(forging.left, 0);
 	if (!forging.left) {
-		if (!READ_ONCE(test_bad) || s->algo != ALGO_CSA_ALT || !s->pkts_in)
+		if (!READ_ONCE(test_bad) || !test_for(s))
 			return;
 		WRITE_ONCE(test_bad, false);
 		forging.node = s->node;
@@ -1504,7 +1543,7 @@ static bool hold_word(const struct slot *s, int p, const u8 *cw)
 
 		/* only a slot that descrambles: the ca client writes the same
 		 * word to every slot of a service, idle ones included */
-		if (!ms || s->algo != ALGO_CSA_ALT || !s->pkts_in)
+		if (!ms || !test_for(s))
 			return false;
 		WRITE_ONCE(test_hold_ms, 0);
 		held.node = s->node;
