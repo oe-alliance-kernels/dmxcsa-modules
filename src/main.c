@@ -9143,6 +9143,7 @@ struct pathline {
 	int delay;
 	bool automatic;
 	u32 tsid, onid;			/* see ts_read() */
+	int fe;				/* the tuner feeding the node, -1 = none known */
 };
 
 #define PATHLINES	(MAX_PATHS + MAX_RDR)
@@ -9264,6 +9265,9 @@ static void pathline_fill(struct pathline *l, struct pbpath *p, u64 now)
 	l->since_ms = div_u64(now - p->start_ns, NSEC_PER_MSEC);
 	l->delay = nd[p->node].ms;
 	l->automatic = nd[p->node].automatic;
+	/* as userspace set it last; a dvr or nothing seen yet is no tuner */
+	i = READ_ONCE(foreign_src[p->node]);
+	l->fe = i >= DMX_SOURCE_FRONT0 && i < dvr_src_base ? i - DMX_SOURCE_FRONT0 : -1;
 	spin_lock_irqsave(&pmtlock, flags);
 	l->tsid = nd_tsid[p->node];
 	l->onid = nd_onid[p->node];
@@ -9332,7 +9336,12 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 		int first = l->decs ? __ffs(l->decs) : -1;
 
 		/* who: node, service, transport stream, role, decoders */
-		len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d sid=", l->node);
+		len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d fe=", l->node);
+		if (l->fe >= 0)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "%d", l->fe);
+		else
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		len += scnprintf(buf + len, PAGE_SIZE - len, " sid=");
 		len += pl_id(buf + len, PAGE_SIZE - len, l->sid);
 		len += scnprintf(buf + len, PAGE_SIZE - len, " tsid=");
 		len += pl_id(buf + len, PAGE_SIZE - len, l->tsid);
