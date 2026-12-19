@@ -1117,6 +1117,7 @@ struct dpath {
 };
 
 static struct dpath paths[MAX_PATHS];
+static atomic_t path_starting = ATOMIC_INIT(0);	/* path_up() moves decoders, see ca_seen() */
 
 /*
  * Some drivers sort what is written to a dvr out by pid alone, whatever source
@@ -1677,8 +1678,10 @@ static void ca_seen(int node, unsigned int cmd, unsigned long arg)
 		spin_unlock_irqrestore(&slotlock, flags);
 		st_ioctl_known++;
 		/* a picture on the fast channel change may turn out ours now,
-		 * where its path runs already */
-		if (added)
+		 * where its path runs already - named on any node, the one the
+		 * device keeps it ready on too. A path coming up looks at it
+		 * once it is done. */
+		if (added && !atomic_read(&path_starting))
 			fcc_kick();
 		break;
 	}
@@ -3616,8 +3619,6 @@ static bool shadow_on(struct dpath *dp, struct decf *d)
 	    (!k || !(READ_ONCE(rebind) & REBIND_XCLOCK))) {
 		d->sh = sh;
 		st_moved++;
-		if (!k)
-			fcc_kick();
 		return true;
 	}
 
@@ -3633,10 +3634,6 @@ static bool shadow_on(struct dpath *dp, struct decf *d)
 	}
 	d->sh = sh;
 	st_moved++;
-	/* the first decoder joins a path that runs already - the picture in
-	 * picture's: its picture may still be on the fast channel change */
-	if (!k)
-		fcc_kick();
 	return true;
 }
 
@@ -4042,6 +4039,7 @@ static void path_up(struct dpath *dp, int node, struct decf *fresh)
 			others++;
 	if (!others && !same)
 		stats_zap(node);
+	atomic_inc(&path_starting);
 	WRITE_ONCE(dp->node, node);
 	load_kick();
 	WRITE_ONCE(dp->feed_held, false);
@@ -4093,6 +4091,7 @@ static void path_up(struct dpath *dp, int node, struct decf *fresh)
 	    nd[node].automatic ? "automatic from " : "", nd[node].ms);
 	if (worker[dp->idx])
 		wake_up_process(worker[dp->idx]);
+	atomic_dec(&path_starting);
 	/* a picture on the fast channel change may turn out ours now */
 	fcc_kick();
 }
@@ -7346,10 +7345,15 @@ static void dec_job_fn(void *arg)
 		tap_sync(path_of(d->node));
 		break;
 	case JOB_MOVE:		/* a filter of ours, moved now */
-		if (j->dp->node < 0)
+		if (j->dp->node < 0) {
 			path_up(j->dp, d->node, d);
-		else
-			shadow_on(j->dp, d);
+		} else if (shadow_on(j->dp, d) && !dec_index(&d->par)) {
+			/* the first decoder joins a path that runs already - the
+			 * picture in picture's: its picture may still be on the
+			 * fast channel change. A path start looks at it once it
+			 * is done, not while the decoders are moved. */
+			fcc_kick();
+		}
 		tap_sync(path_of(d->node));
 		break;
 	case JOB_CMD:
