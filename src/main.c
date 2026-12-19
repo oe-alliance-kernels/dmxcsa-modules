@@ -9134,6 +9134,7 @@ struct pathline {
 	u16 sid;
 	unsigned int decs;		/* bits: the decoders it feeds */
 	u16 dsid[8];			/* the service of each, 0 = not known */
+	u8 dsh[8];			/* the shadow of each plus one, 0 = none */
 	bool reader;
 	struct rdrsnap rs;		/* its pids, for the rest after the lock */
 	const char *role;		/* a reader's, see rdr_role() */
@@ -9301,6 +9302,8 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 			ls[n].decs |= 1U << id;
 			if (id < 8 && !ls[n].dsid[id])
 				ls[n].dsid[id] = pid_sid(dp->node, dec[j].par.pid);
+			if (id < 8 && !ls[n].dsh[id] && dec[j].sh && dec[j].shn < 255)
+				ls[n].dsh[id] = dec[j].shn + 1;
 		}
 		/* the service of its first decoder, where its pmt tells */
 		if (ls[n].decs && __ffs(ls[n].decs) < 8 && ls[n].dsid[__ffs(ls[n].decs)])
@@ -9344,6 +9347,20 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 			if (l->decs & (1U << j))
 				len += scnprintf(buf + len, PAGE_SIZE - len, "%s%d",
 						 j == first ? "" : ",", j);
+		/* the shadow each decoder runs via; readers have none */
+		len += scnprintf(buf + len, PAGE_SIZE - len, " shadow=");
+		if (!l->decs)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		for (j = 0; j < 32; j++)
+			if (l->decs & (1U << j)) {
+				if (j != first)
+					len += scnprintf(buf + len, PAGE_SIZE - len, ",");
+				if (j < 8 && l->dsh[j])
+					len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d",
+							 l->dsh[j] - 1);
+				else
+					len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+			}
 		len += scnprintf(buf + len, PAGE_SIZE - len, " decsid=");
 		if (!l->decs)
 			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
