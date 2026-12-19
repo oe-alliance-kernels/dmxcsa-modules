@@ -1392,16 +1392,31 @@ static bool node_has_alt(int node)
  * and where it cannot any more (fixed, or at its ceiling) that is told;
  * "bad" forges it (BA D0 ...), and it stands until the next word of its
  * parity. echo 3000 > /sys/module/dmxcsa/parameters/test_cw
+ *
+ * Which word the next period needs is not known when one comes: some ca
+ * clients write both anew with every ecm, the one not due next again before
+ * its period, and some ecms bring the word for the period after next. So
+ * every new word of the slot is held or forged until one has come late or
+ * been turned down, else the test may hit a word that is never used.
  */
 static int test_hold_ms;	/* armed: hold the next word this long */
 static bool test_bad;		/* armed: forge the next word */
+#define HOLD_MAX	4	/* words, should none of them come late */
 static struct {
-	bool on;
-	int node, index, parity;
+	int left;		/* words still to hold, 0 = off */
+	int ms;
+	bool par[2];		/* which words are held */
+	int node, index;
 	u32 epoch;
-	u8 cw[8];
-	unsigned long due;
+	u8 cw[2][8];
+	unsigned long due[2];
 } held;
+#define FORGE_MAX	4	/* words, should none of them be judged */
+static struct {
+	int left;		/* words still to forge, 0 = off */
+	int node, index;
+	u32 epoch;
+} forging;
 
 static int test_cw_set(const char *val, const struct kernel_param *kp)
 {
@@ -1439,11 +1454,21 @@ MODULE_PARM_DESC(test_cw, "testing only");
 /* under slotlock; the word is new */
 static void fake_word(const struct slot *s, int p, u8 *cw)
 {
-	if (!READ_ONCE(test_bad) || s->algo != ALGO_CSA_ALT)
-		return;
+	if (forging.left && (forging.node != s->node || forging.index != s->index ||
+			     forging.epoch != s->epoch))
+		WRITE_ONCE(forging.left, 0);
+	if (!forging.left) {
+		if (!READ_ONCE(test_bad) || s->algo != ALGO_CSA_ALT || !s->pkts_in)
+			return;
+		WRITE_ONCE(test_bad, false);
+		forging.node = s->node;
+		forging.index = s->index;
+		forging.epoch = s->epoch;
+		WRITE_ONCE(forging.left, FORGE_MAX);
+	}
+	WRITE_ONCE(forging.left, forging.left - 1);
 	cw[0] = 0xba;
 	cw[1] = 0xd0;
-	WRITE_ONCE(test_bad, false);
 	say("%s cw forged for testing", p ? "odd" : "even");
 }
 
@@ -1461,30 +1486,38 @@ static void cw_store(struct slot *s, int p, const u8 *cw)
 /* under slotlock; the word is new. True when it is kept back for now. */
 static bool hold_word(const struct slot *s, int p, const u8 *cw)
 {
-	int ms;
+	bool same = held.node == s->node && held.index == s->index &&
+		    held.epoch == s->epoch;
 
-	if (held.on && held.node == s->node && held.index == s->index &&
-	    held.parity == p) {
-		if (!memcmp(held.cw, cw, 8))
+	if (held.par[p] && same) {
+		if (!memcmp(held.cw[p], cw, 8))
 			return true;
-		held.on = false;
+		/* the one held never goes out */
+		held.par[p] = false;
 		say("%s cw held back for testing was overtaken by the next one",
 		    p ? "odd" : "even");
 	}
-	ms = READ_ONCE(test_hold_ms);
-	/* only a slot that descrambles: the ca client writes the same word to
-	 * every slot of a service, idle ones included */
-	if (!ms || held.on || s->algo != ALGO_CSA_ALT || !s->pkts_in)
-		return false;
-	held.node = s->node;
-	held.index = s->index;
-	held.parity = p;
-	held.epoch = s->epoch;
-	memcpy(held.cw, cw, 8);
-	held.due = jiffies + msecs_to_jiffies(ms);
-	held.on = true;
-	WRITE_ONCE(test_hold_ms, 0);
-	say("%s cw held back %d ms for testing", p ? "odd" : "even", ms);
+	if (held.left && !same)
+		WRITE_ONCE(held.left, 0);
+	if (!held.left) {
+		int ms = READ_ONCE(test_hold_ms);
+
+		/* only a slot that descrambles: the ca client writes the same
+		 * word to every slot of a service, idle ones included */
+		if (!ms || s->algo != ALGO_CSA_ALT || !s->pkts_in)
+			return false;
+		WRITE_ONCE(test_hold_ms, 0);
+		held.node = s->node;
+		held.index = s->index;
+		held.epoch = s->epoch;
+		held.ms = ms;
+		WRITE_ONCE(held.left, HOLD_MAX);
+	}
+	WRITE_ONCE(held.left, held.left - 1);
+	memcpy(held.cw[p], cw, 8);
+	held.due[p] = jiffies + msecs_to_jiffies(held.ms);
+	WRITE_ONCE(held.par[p], true);
+	say("%s cw held back %d ms for testing", p ? "odd" : "even", held.ms);
 	return true;
 }
 
@@ -1493,15 +1526,18 @@ static void hold_tell(void)
 {
 	unsigned long flags;
 	struct slot *s;
+	int p;
 
-	if (!READ_ONCE(held.on) || time_before(jiffies, held.due))
+	if (!READ_ONCE(held.par[0]) && !READ_ONCE(held.par[1]))
 		return;
 	spin_lock_irqsave(&slotlock, flags);
-	if (held.on) {
-		held.on = false;
+	for (p = 0; p < 2; p++) {
+		if (!held.par[p] || time_before(jiffies, held.due[p]))
+			continue;
+		held.par[p] = false;
 		s = slot_get(held.node, held.index, false);
 		if (s && s->epoch == held.epoch)
-			cw_store(s, held.parity, held.cw);
+			cw_store(s, p, held.cw[p]);
 	}
 	spin_unlock_irqrestore(&slotlock, flags);
 }
@@ -2829,6 +2865,9 @@ static void late_note(int node, int parity, const u8 *cw, int late, int from, in
 
 static void node_late(int node, int late, int parity, const u8 *cw)
 {
+	/* a held word came late: the test has done its work */
+	if (READ_ONCE(held.left) && held.node == node)
+		WRITE_ONCE(held.left, 0);
 	struct nodedelay *n = &nd[node];
 	int was = n->ms, want;
 
@@ -4585,6 +4624,9 @@ void dmxcsa_badcw(const struct engine *e, const u8 *cw)
 	struct cwlog c;
 	unsigned long flags;
 
+	/* a forged word was judged: the test has done its work */
+	if (cw[0] == 0xba && cw[1] == 0xd0)
+		WRITE_ONCE(forging.left, 0);
 	cwlog_fill(&c, eng_node(e), cw);
 	spin_lock_irqsave(&cwlock, flags);
 	bad_log[bad_n++ % CWLOG_N] = c;
