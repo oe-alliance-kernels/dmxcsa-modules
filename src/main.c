@@ -2386,6 +2386,31 @@ static int sid_ecm(char *b, size_t size, int node, u16 sid, const char *sep, boo
 	return len;
 }
 
+/*
+ * The service of a node as outputs_show() and the logs name it: the one its
+ * lowest decoder plays, as the pmts tell, else the oldest pmt filter running
+ * on it. Reads dec[] as the logs do.
+ */
+static u16 node_service(int node)
+{
+	int i, best = -1, id = 32;
+	u16 sid = 0;
+
+	if (node < 0)
+		return 0;
+	for (i = 0; i < MAX_DEC; i++) {
+		int t = dec[i].par.pes_type;
+
+		if (dec[i].f && dec[i].node == node && t % 5 <= 1 && t / 5 < id) {
+			id = t / 5;
+			best = i;
+		}
+	}
+	if (best >= 0)
+		sid = pid_sid(node, dec[best].par.pid);
+	return sid ? sid : node_sid(node);
+}
+
 /* the decoder's playback path on a node, while it runs on a shadow */
 static struct pbpath *live_of(int node)
 {
@@ -4285,6 +4310,8 @@ struct cwlog {
 	u64 real_ns;
 	u8 cw[8];			/* as the softcam's log shows it */
 	int vpid, apid;
+	int node;			/* the path's source, as in outputs_show() */
+	u16 sid;
 	/* late */
 	int late, from, to, result;
 	int buf_kb, buf_size_kb;
@@ -4302,6 +4329,8 @@ static void cwlog_fill(struct cwlog *c, int node, const u8 *cw)
 	memset(c, 0, sizeof(*c));
 	c->real_ns = ktime_to_ns(ktime_get_real());
 	memcpy(c->cw, cw, 8);
+	c->node = node;
+	c->sid = node_service(node);
 	c->vpid = c->apid = -1;
 	for (i = 0; i < MAX_DEC; i++) {
 		int t = dec[i].par.pes_type;
@@ -4645,6 +4674,8 @@ static int cwlog_service(char *b, size_t n, const struct cwlog *c)
 			      scnprintf(b + len, n - len, " video=-");
 	len += c->apid >= 0 ? scnprintf(b + len, n - len, " audio=%04x", c->apid) :
 			      scnprintf(b + len, n - len, " audio=-");
+	/* which line of /sys/module/dmxcsa/outputs it belongs to */
+	len += scnprintf(b + len, n - len, " demux=%d sid=0x%04x", c->node, c->sid);
 	return len;
 }
 
@@ -4733,6 +4764,8 @@ static void cwlog_tell(void)
 struct droplog {
 	u64 real_ns, sec, count, bytes;
 	int kind, a, b, vpid, apid;
+	int node;
+	u16 sid;
 };
 
 static struct droplog drop_log[CWLOG_N];
@@ -4746,6 +4779,7 @@ static void drop_note(int node, int kind, u64 count, u64 bytes, int a, int b)
 	unsigned long flags;
 	unsigned int i;
 	int vpid = -1, apid = -1;
+	u16 sid = node_service(node);
 
 	for (i = 0; i < MAX_DEC; i++) {
 		int t = dec[i].par.pes_type;
@@ -4758,13 +4792,13 @@ static void drop_note(int node, int kind, u64 count, u64 bytes, int a, int b)
 			apid = dec[i].par.pid;
 	}
 	spin_lock_irqsave(&cwlock, flags);
-	/* this second's line of the kind, among the last ones */
+	/* this second's line of the kind and path, among the last ones */
 	for (i = drop_n; i > 0 && i + CWLOG_N > drop_n && i + 8 > drop_n; i--) {
 		struct droplog *c = &drop_log[(i - 1) % CWLOG_N];
 
 		if (c->sec != sec)
 			break;
-		if (c->kind == kind) {
+		if (c->kind == kind && c->node == node && c->sid == sid) {
 			l = c;
 			break;
 		}
@@ -4777,6 +4811,8 @@ static void drop_note(int node, int kind, u64 count, u64 bytes, int a, int b)
 		l->kind = kind;
 		l->vpid = vpid;
 		l->apid = apid;
+		l->node = node;
+		l->sid = sid;
 	}
 	l->count += count;
 	l->bytes += bytes;
@@ -4825,6 +4861,8 @@ static ssize_t drops_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNE
 			len += scnprintf(buf + len, PAGE_SIZE - len, " error=%d", c.a);
 		t.vpid = c.vpid;
 		t.apid = c.apid;
+		t.node = c.node;
+		t.sid = c.sid;
 		len += cwlog_service(buf + len, PAGE_SIZE - len, &t);
 		len += scnprintf(buf + len, PAGE_SIZE - len, "\n");
 	}
@@ -9332,6 +9370,56 @@ static void show_pace(struct seq_file *m, const struct stats *d)
 }
 
 /* under the lock; the picture read before it */
+/* the service of each decoder and the ca systems its pmt names; under the lock */
+static void show_sids(struct seq_file *m)
+{
+	bool first = true;
+	char ca[PMT_CAS * 10 + 1];
+	int i, j, id;
+
+	for (i = 0; i < MAX_PATHS; i++) {
+		int node = paths[i].node, pid[8] = { 0 };
+		unsigned int ids = 0;
+
+		if (node < 0)
+			continue;
+		for (j = 0; j < MAX_DEC; j++) {
+			id = dec[j].par.pes_type / 5;
+			if (dec[j].f && dec[j].node == node && dec[j].par.pes_type % 5 <= 1 &&
+			    id < 8 && !(ids & (1U << id))) {
+				ids |= 1U << id;
+				pid[id] = dec[j].par.pid;
+			}
+		}
+		for (id = 0; id < 8; id++) {
+			u16 sid;
+
+			if (ids && !(ids & (1U << id)))
+				continue;
+			sid = ids ? pid_sid(node, pid[id]) : node_service(node);
+			if (!sid && ids)
+				sid = node_service(node);
+			if (first)
+				label(m, "service");
+			else
+				seq_puts(m, CONT);
+			first = false;
+			if (ids)
+				seq_printf(m, "decoder %d  ", id);
+			else
+				seq_puts(m, "decoder -  ");
+			if (sid)
+				seq_printf(m, "0x%04x  ", sid);
+			else
+				seq_puts(m, "-       ");
+			sid_ecm(ca, sizeof(ca), node, sid, " ", NULL);
+			seq_printf(m, "ca %s\n", ca[0] ? ca : "-");
+			if (!ids)
+				break;
+		}
+	}
+}
+
 static void show_service(struct seq_file *m, int npaths, const char *video)
 {
 	struct stats now, d;
@@ -9381,6 +9469,7 @@ static void show_service(struct seq_file *m, int npaths, const char *video)
 
 	label(m, "video");
 	seq_printf(m, "%s\n", video);
+	show_sids(m);
 	label(m, "packets");
 	seq_printf(m, "%llu scrambled, %llu descrambled, %llu without key\n",
 		   d.scrambled, d.descrambled, d.nokey);
@@ -9527,6 +9616,7 @@ static void show_decoders(struct seq_file *m)
 static void show_readers(struct seq_file *m)
 {
 	bool first = true;
+	u16 sid;
 	int i;
 
 	seq_putc(m, '\n');
@@ -9543,6 +9633,9 @@ static void show_readers(struct seq_file *m)
 		if (p && p->delayed)
 			seq_printf(m, ", line %zu of %zu KB, %llu dropped",
 				   line_used(&p->line) >> 10, p->line.size >> 10, p->line.dropped);
+		sid = rdr_sid(i);
+		if (sid)
+			seq_printf(m, ", service 0x%04x", sid);
 		seq_puts(m, first ? "  (recordings, timeshift, streams)\n" : "\n");
 		first = false;
 	}
