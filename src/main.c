@@ -2173,6 +2173,8 @@ struct pmtc {
 	u16 sid;
 	u16 es[PMT_PIDS];
 	int nes;
+	u32 video;			/* bits: which of es[] carry a picture */
+	u32 audio;			/* and which sound */
 	u32 ca[PMT_CAS];		/* ca system << 16 | ecm pid, as the pmt lists them */
 	int nca;
 	u64 ns;
@@ -2379,11 +2381,23 @@ static void ts_read(struct file *f, int node, const char __user *ubuf, size_t le
 	spin_unlock_irqrestore(&pmtlock, flags);
 }
 
+/* an es descriptor loop that marks private data as sound: ac-3, e-ac-3,
+ * dts, aac */
+static bool pmt_sound(const u8 *d, int len)
+{
+	int pos;
+
+	for (pos = 0; pos + 2 <= len; pos += 2 + d[pos + 1])
+		if (d[pos] == 0x6a || d[pos] == 0x7a || d[pos] == 0x7b || d[pos] == 0x7c)
+			return true;
+	return false;
+}
+
 static void pmt_read(struct file *f, const char __user *ubuf, size_t len)
 {
 	unsigned long flags;
 	u16 es[PMT_PIDS];
-	u32 ca[PMT_CAS];
+	u32 ca[PMT_CAS], video = 0, audio = 0;
 	int i, n = 0, nca = 0, pos, end, sid, l;
 	u8 *b;
 
@@ -2407,8 +2421,19 @@ static void pmt_read(struct file *f, const char __user *ubuf, size_t len)
 		pmt_ca(b + 12, l, ca, &nca);
 	pos = 12 + l;
 	while (pos + 5 <= end && n < PMT_PIDS) {
-		es[n++] = ((b[pos + 1] & 0x1f) << 8) | b[pos + 2];
 		l = ((b[pos + 3] & 0x0f) << 8) | b[pos + 4];
+		switch (b[pos]) {		/* stream types of a picture, of sound */
+		case 0x01: case 0x02: case 0x10: case 0x1b: case 0x24: case 0x42: case 0xea:
+			video |= 1U << n;
+			break;
+		case 0x03: case 0x04: case 0x0f: case 0x11: case 0x81: case 0x87:
+			audio |= 1U << n;
+			break;
+		case 0x06:			/* private: sound by its descriptor */
+			if (pos + 5 + l <= end && pmt_sound(b + pos + 5, l))
+				audio |= 1U << n;
+		}
+		es[n++] = ((b[pos + 1] & 0x1f) << 8) | b[pos + 2];
 		if (pos + 5 + l <= end)
 			pmt_ca(b + pos + 5, l, ca, &nca);
 		pos += 5 + l;
@@ -2432,6 +2457,8 @@ static void pmt_read(struct file *f, const char __user *ubuf, size_t len)
 		c->sid = sid;
 		memcpy(c->es, es, n * sizeof(es[0]));
 		c->nes = n;
+		c->video = video;
+		c->audio = audio;
 		memcpy(c->ca, ca, nca * sizeof(ca[0]));
 		c->nca = nca;
 		c->ns = ktime_get_ns();
@@ -7238,6 +7265,9 @@ static void rdr_pids_before(struct file *f, unsigned int cmd, unsigned long arg)
 	} else {
 		return;
 	}
+	if (debug > 1)
+		pr_info("dmxcsa: demux%d: reader pid %04X%s (%s)\n", node, pid,
+			cmd == DMX_SET_PES_FILTER ? " first" : "", current->comm);
 	/* only the tap needs the module lock; the list alone is rdrlock's */
 	if (!tap_as_recording) {
 		if (cmd == DMX_SET_PES_FILTER)
@@ -9045,16 +9075,20 @@ static void video_text(char *out, size_t size)
 }
 
 /*
- * /sys/module/dmxcsa/outputs: a line for each path that runs, for a monitor to
- * go through them one by one. The decoders' paths first, then those of the
- * readers (recordings, timeshift, streams). The node, then key=value pairs:
- * who it is, its state, then its counts since it came up - a path per service
- * and decoder, or per reader. - = not known or none.
+ * /sys/module/dmxcsa/outputs: a line for each place descrambled data goes to,
+ * for a monitor to go through them one by one: the decoders first, then the
+ * readers (recordings, timeshift, streams; on DreamOS also its picture in
+ * picture and sound). The node, then key=value pairs: who it is, its state,
+ * then its counts since it came up - a line per service and decoder, or per
+ * reader. - = not known or none.
  *
  *   sid     the program number its node was told, for a reader its own
  *   tsid    the transport stream of the node, from its pat, sdt or eit
  *   onid    the network of it, from the sdt or eit
- *   role    main: it feeds decoder 0, pip: another one, dvr: a reader
+ *   role    main: it feeds decoder 0, pip: another one, or a reader that
+ *           decodes a picture in picture itself (DreamOS), audio: a reader
+ *           on the main picture's sound alone (DreamNextGen), dvr: a
+ *           recording, timeshift or stream
  *   dec     the decoders it feeds
  *   decsid  the service of each decoder, as dec= lists them
  *   ecm     ca system:ecm pid pairs from the pmt, / between them; a group per
@@ -9072,6 +9106,7 @@ struct pathline {
 	u16 dsid[8];			/* the service of each, 0 = not known */
 	bool reader;
 	struct rdrsnap rs;		/* its pids, for the rest after the lock */
+	const char *role;		/* a reader's, see rdr_role() */
 	struct engine_count c;
 	u64 bytes, werrs, dropped, since_ms;
 	int delay;
@@ -9138,6 +9173,48 @@ static u16 rdr_sid(const struct rdrsnap *r)
 		}
 	}
 	return best ? best : node_sid(r->node);
+}
+
+#define PID_VIDEO	1
+#define PID_AUDIO	2
+
+/* what the pmts on the node name the pid as: PID_VIDEO, PID_AUDIO, 0 */
+static int pid_kind(int node, int pid)
+{
+	unsigned long flags;
+	int i, j, kind = 0;
+
+	spin_lock_irqsave(&pmtlock, flags);
+	for (i = 0; i < MAX_PMTF; i++)
+		if (pmtc[i].nes && pmtc[i].node == node)
+			for (j = 0; j < pmtc[i].nes; j++)
+				if (pmtc[i].es[j] == pid)
+					kind |= (pmtc[i].video & (1U << j) ? PID_VIDEO : 0) |
+						(pmtc[i].audio & (1U << j) ? PID_AUDIO : 0);
+	spin_unlock_irqrestore(&pmtlock, flags);
+	return kind;
+}
+
+/*
+ * What a reader is. Recordings, timeshift and streams always carry the pat:
+ * "dvr". A tap without it is one DreamOS decodes off itself: with a picture
+ * a picture in picture, "pip", with sound only the sound of the main
+ * picture, "audio", as DreamNextGen plays it apart from the picture.
+ */
+static const char *rdr_role(const struct rdrsnap *r)
+{
+	int j, kind, all = PID_AUDIO, any = 0;
+
+	for (j = 0; j < r->npid; j++) {
+		if (!r->pid[j])
+			return "dvr";
+		kind = pid_kind(r->node, r->pid[j]);
+		any |= kind;
+		all &= kind;
+	}
+	if (any & PID_VIDEO)
+		return "pip";
+	return r->npid && all ? "audio" : "dvr";
 }
 
 /* under the lock */
@@ -9211,8 +9288,10 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 	mutex_unlock(&lock);
 
 	for (i = 0; i < n; i++)
-		if (ls[i].reader)
+		if (ls[i].reader) {
+			ls[i].role = rdr_role(&ls[i].rs);
 			ls[i].sid = rdr_sid(&ls[i].rs);
+		}
 
 	for (i = 0; i < n; i++) {
 		struct pathline *l = &ls[i];
@@ -9227,7 +9306,8 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 		len += scnprintf(buf + len, PAGE_SIZE - len, " onid=");
 		len += pl_id(buf + len, PAGE_SIZE - len, l->onid);
 		len += scnprintf(buf + len, PAGE_SIZE - len, " role=%s dec=",
-				 l->reader ? "dvr" : (l->decs & 1) ? "main" : l->decs ? "pip" : "main");
+				 l->reader ? l->role :
+				 (l->decs & 1) ? "main" : l->decs ? "pip" : "main");
 		if (!l->decs)
 			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
 		for (j = 0; j < 32; j++)
