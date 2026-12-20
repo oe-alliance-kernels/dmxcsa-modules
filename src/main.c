@@ -9437,6 +9437,7 @@ static u16 rdr_sid(const struct rdrsnap *r)
 	return best ? best : node_sid(r->node);
 }
 
+#ifndef DMXCSA_NEUTRINO
 #define PID_VIDEO	1
 #define PID_AUDIO	2
 
@@ -9456,15 +9457,25 @@ static int pid_kind(int node, int pid)
 	spin_unlock_irqrestore(&pmtlock, flags);
 	return kind;
 }
+#endif
 
 /*
  * What a reader is. Recordings, timeshift and streams always carry the pat:
  * "dvr". A tap without it is one DreamOS decodes off itself: with a picture
  * a picture in picture, "pip", with sound only the sound of the main
  * picture, "audio", as DreamNextGen plays it apart from the picture.
+ *
+ * Neutrino is the exception: it builds the pat and pmt itself and records
+ * only video, audio and pcr, so a reader never carries the pat and the test
+ * below would read a recording as a pip. Neutrino has no self-decoding pip
+ * or audio tap anyway - every reader there is a recording, timeshift or
+ * stream -, so the Neutrino build calls them all "dvr".
  */
 static const char *rdr_role(const struct rdrsnap *r)
 {
+#ifdef DMXCSA_NEUTRINO
+	return "dvr";
+#else
 	int j, kind, all = PID_AUDIO, any = 0;
 
 	for (j = 0; j < r->npid; j++) {
@@ -9477,6 +9488,7 @@ static const char *rdr_role(const struct rdrsnap *r)
 	if (any & PID_VIDEO)
 		return "pip";
 	return r->npid && all ? "audio" : "dvr";
+#endif
 }
 
 /* under the lock */

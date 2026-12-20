@@ -34,6 +34,7 @@ $(D)/dmxcsa: $(D)/kernel.do_compile
 		CROSS_COMPILE=$(TARGET)- \
 		KERNELDIR=$(KERNEL_DIR) \
 		DMXCSA_BOX=$(BOXTYPE) \
+		DMXCSA_NEUTRINO=1 \
 		$(DMXCSA_KCFLAGS) \
 		modules
 	# strip as the openATV recipe does

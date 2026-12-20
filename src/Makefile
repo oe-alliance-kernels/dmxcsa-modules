@@ -132,6 +132,12 @@ endif
 ifneq ($(family-feed-wait),)
   ccflags-y += -DDMXCSA_FEED_WAIT_MS=$(family-feed-wait)
 endif
+# Neutrino builds the psi itself and records without the pat, so every reader
+# is a recording there, never a self-decoding pip or audio tap, see rdr_role().
+# The Neutrino recipes pass this; the openATV/enigma2 build leaves it unset.
+ifeq ($(DMXCSA_NEUTRINO),1)
+  ccflags-y += -DDMXCSA_NEUTRINO
+endif
 
 # What the build was made from, after the version on the status page only:
 # the commits past the tag and the commit, -dirty with changes on top, nothing
