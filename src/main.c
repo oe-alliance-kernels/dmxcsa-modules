@@ -1321,6 +1321,7 @@ static struct file *open_dvr(int nr, long *err);
 struct dpath;
 static bool xout_up(struct dpath *dp, int k);
 static void xout_down(struct dpath *dp);
+static int dev_node(struct dvb_device *d, const char *kind);
 static int node_minor(struct dvb_device *d, const char *kind);
 static bool dev_file(struct dvb_device *d, const char *kind);
 
@@ -7837,7 +7838,7 @@ static int hook_dmx(void)
 {
 	struct dvb_adapter *adaps[MAX_ADAPTERS];
 	struct dvb_device *ref = NULL, *own = NULL;
-	int i, a, n, ret = 0, nodes = 0, n_own = 0;
+	int i, a, n, ret = 0, nodes = 0, n_own = 0, ref_node = 0, own_node = 0;
 	u32 reg = 0, nofile = 0;
 
 	for (i = 0; i < MAX_NODES; i++)
@@ -7849,15 +7850,19 @@ static int hook_dmx(void)
 
 	dvb_lock();
 	/* the demux the others are held against: the lowest node, where the
-	 * driver's own live TV runs */
+	 * driver's own live TV runs. The nodes are the numbers userspace knows
+	 * them by, see dev_node(). */
 	for (a = 0; a < n; a++) {
 		struct dvb_device *d;
 
-		if (adaps[a]->num != adapter)
-			continue;
-		list_for_each_entry(d, &adaps[a]->device_list, list_head)
-			if (dmx_usable(d) && (!ref || d->id < ref->id))
+		list_for_each_entry(d, &adaps[a]->device_list, list_head) {
+			int node = dmx_usable(d) ? dev_node(d, "demux") : -1;
+
+			if (node >= 0 && (!ref || node < ref_node)) {
 				ref = d;
+				ref_node = node;
+			}
+		}
 	}
 	if (ref) {
 		dmx_orig = fops_ioctl(ref->fops);
@@ -7866,15 +7871,16 @@ static int hook_dmx(void)
 		nx_demux(ref);
 	}
 	for (a = 0; a < n; a++) {
-		struct dvb_adapter *adap = adaps[a];
 		struct dvb_device *d;
 
-		if (adap->num != adapter)
-			continue;
-		list_for_each_entry(d, &adap->device_list, list_head) {
+		list_for_each_entry(d, &adaps[a]->device_list, list_head) {
 			struct file_operations *fo = (struct file_operations *)d->fops;
+			int node;
 
 			if (!dmx_usable(d))
+				continue;
+			node = dev_node(d, "demux");
+			if (node < 0)
 				continue;
 			/* a node of other functions, an extra one some drivers
 			 * add: left out, as a node without a device file */
@@ -7882,13 +7888,14 @@ static int hook_dmx(void)
 			    fo->read != dmx_read_orig) {
 				if (driver_own(fo)) {
 					own = d;
+					own_node = node;
 					n_own++;
 				}
 				say("demux%d runs other functions (ioctl %ps, read %ps, release %ps), it is left out",
-				    d->id, fops_ioctl(fo), fo->read, fo->release);
-				if (d->id < MAX_NODES) {
-					nodes = max_t(int, nodes, d->id + 1);
-					reg |= 1U << d->id;
+				    node, fops_ioctl(fo), fo->read, fo->release);
+				if (node < MAX_NODES) {
+					nodes = max_t(int, nodes, node + 1);
+					reg |= 1U << node;
 				}
 				continue;
 			}
@@ -7899,12 +7906,12 @@ static int hook_dmx(void)
 					break;
 			if (i == n_dmx_fops && n_dmx_fops < MAX_NODES)
 				dmx_fops[n_dmx_fops++] = fo;
-			if (d->id < MAX_NODES) {
-				dmx_minor[d->id] = node_minor(d, "demux");
-				nodes = max_t(int, nodes, d->id + 1);
-				reg |= 1U << d->id;
+			if (node < MAX_NODES) {
+				dmx_minor[node] = node_minor(d, "demux");
+				nodes = max_t(int, nodes, node + 1);
+				reg |= 1U << node;
 				if (!dev_file(d, "demux"))
-					nofile |= 1U << d->id;
+					nofile |= 1U << node;
 			}
 		}
 	}
@@ -7923,9 +7930,9 @@ static int hook_dmx(void)
 		}
 	}
 	/* the only node of the driver's own, behind all others: that one */
-	if (n_own == 1 && own->id == nodes - 1 && own->id > 0 && own->id < MAX_NODES &&
-	    (shadow < 0 || shadow == own->id) && (!nofile || dev_file(own, "demux"))) {
-		dvr_node = shadow = own->id;
+	if (n_own == 1 && own_node == nodes - 1 && own_node > 0 && own_node < MAX_NODES &&
+	    (shadow < 0 || shadow == own_node) && (!nofile || dev_file(own, "demux"))) {
+		dvr_node = shadow = own_node;
 		shadow_fixed = true;
 		dmx_minor[shadow] = node_minor(own, "demux");
 		dvr_refused = ~(u64)(1U << shadow);
@@ -10426,6 +10433,37 @@ static bool dev_lookup(const char *name, int *minor)
 }
 
 /*
+ * The number userspace knows a device by on our adapter, -1 = none. That is
+ * its own number on our adapter. The Edision kernels (dags) give every demux
+ * an adapter of its own and file the device of adapter N, the only one of
+ * its kind there, as adapter0's <kind>N; such a device counts only when that
+ * file is it.
+ */
+static int dev_node(struct dvb_device *d, const char *kind)
+{
+	char name[64];
+	int minor = -1;
+
+	if (d->adapter->num == adapter)
+		return d->id;
+	if (adapter || d->id)
+		return -1;
+	snprintf(name, sizeof(name), "/dev/dvb/adapter0/%s%d", kind, d->adapter->num);
+	return dev_lookup(name, &minor) && minor == d->minor ? d->adapter->num : -1;
+}
+
+/* the file of a device: under the number userspace knows it by, if any */
+static void node_path(char *name, size_t n, struct dvb_device *d, const char *kind)
+{
+	int node = dev_node(d, kind);
+
+	if (node >= 0)
+		snprintf(name, n, "/dev/dvb/adapter%d/%s%d", adapter, kind, node);
+	else
+		snprintf(name, n, "/dev/dvb/adapter%d/%s%d", d->adapter->num, kind, d->id);
+}
+
+/*
  * The minor a node's files show, read from the node itself. Some kernels
  * keep another number in the dvb device than the node has, and then
  * nothing of ours would find its files.
@@ -10435,10 +10473,10 @@ static int node_minor(struct dvb_device *d, const char *kind)
 	char name[64];
 	int minor = d->minor;
 
-	snprintf(name, sizeof(name), "/dev/dvb/adapter%d/%s%d", d->adapter->num, kind, d->id);
+	node_path(name, sizeof(name), d, kind);
 	dev_lookup(name, &minor);
 	if (minor != d->minor)
-		pr_info("dmxcsa: %s %d has minor %d, its device says %d\n", kind, d->id, minor, d->minor);
+		pr_info("dmxcsa: %s has minor %d, its device says %d\n", name, minor, d->minor);
 	return minor;
 }
 
@@ -10448,7 +10486,7 @@ static bool dev_file(struct dvb_device *d, const char *kind)
 	char name[64];
 	int minor;
 
-	snprintf(name, sizeof(name), "/dev/dvb/adapter%d/%s%d", d->adapter->num, kind, d->id);
+	node_path(name, sizeof(name), d, kind);
 	return dev_lookup(name, &minor);
 }
 
@@ -10554,14 +10592,17 @@ static int hook_av_nodes(void)
 	for (a = 0; a < n; a++) {
 		struct dvb_device *d;
 
-		if (adaps[a]->num != adapter)
-			continue;
 		list_for_each_entry(d, &adaps[a]->device_list, list_head) {
 			struct file_operations *fo = (struct file_operations *)d->fops;
 			struct avdev *same = NULL;
+			const char *kind = d->type == DVB_DEVICE_VIDEO ? "video" : "audio";
+			int node;
 
 			if ((d->type != DVB_DEVICE_VIDEO && d->type != DVB_DEVICE_AUDIO) ||
 			    !fo || !fops_ioctl(fo) || nav >= MAX_AV)
+				continue;
+			node = dev_node(d, kind);
+			if (node < 0)
 				continue;
 			for (i = 0; i < nav; i++)
 				if (av[i].fops == fo)
@@ -10569,8 +10610,8 @@ static int hook_av_nodes(void)
 			av[nav].fops = fo;
 			av[nav].orig = same ? same->orig : fops_ioctl(fo);
 			av[nav].release_orig = same ? same->release_orig : fo->release;
-			av[nav].minor = node_minor(d, d->type == DVB_DEVICE_VIDEO ? "video" : "audio");
-			av[nav].id = d->id;
+			av[nav].minor = node_minor(d, kind);
+			av[nav].id = node;
 			av[nav].video = d->type == DVB_DEVICE_VIDEO;
 			nav++;
 			/* never install twice on one table */
