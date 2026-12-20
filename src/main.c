@@ -4686,6 +4686,28 @@ static int eng_node(const struct engine *e)
 	return -1;
 }
 
+/*
+ * Whether a slot is the service of the main picture: one of its pids goes to
+ * decoder 0. The viewer hears of a word that does not open only for that
+ * one - a recording, stream or picture in picture of another service on the
+ * same transponder shares the demux, and the event names no more than the
+ * demux. From the engine, under the lock.
+ */
+bool dmxcsa_main_slot(const struct slot *s)
+{
+	int i, j, node = slot_dmx(s);
+
+	for (i = 0; i < MAX_DEC; i++) {
+		if (!dec[i].f || dec[i].node != node || dec[i].par.pes_type % 5 > 1 ||
+		    dec[i].par.pes_type / 5)
+			continue;
+		for (j = 0; j < s->npid; j++)
+			if (s->pid[j] == dec[i].par.pid)
+				return true;
+	}
+	return false;
+}
+
 /* a new word that does not open its period. From the engine, under the lock. */
 void dmxcsa_badcw(const struct engine *e, const u8 *cw)
 {

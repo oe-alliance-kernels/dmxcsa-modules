@@ -318,6 +318,7 @@ enum {
 	DMXCSA_EV_N
 };
 void dmxcsa_event(int what, int node);
+bool dmxcsa_main_slot(const struct slot *s);
 /* for /sys/module/dmxcsa/badcw: a new word that does not open its period */
 struct engine;
 void dmxcsa_badcw(const struct engine *e, const u8 *cw);

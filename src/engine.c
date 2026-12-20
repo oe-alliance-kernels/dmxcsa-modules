@@ -948,7 +948,7 @@ static void probe_period_key(struct engine *e, struct slot *s, int parity,
 		    e->dec ? "decoder" : "reader", name, late);
 	else if (late > 0)
 		say("%s: %s cw arrived %d ms into its period", e->dec ? "decoder" : "reader", name, late);
-	if (bad)
+	if (bad && dmxcsa_main_slot(s))
 		dmxcsa_event(DMXCSA_EV_BADCW, slot_dmx(s));
 	if (bad && (++e->bad_reports <= 20 || !(e->bad_reports % 100)))
 		say("%s cw does not open this period, pid %04X", name, pid);
