@@ -1095,6 +1095,7 @@ struct dpath {
 	u64 wrote_ns;		/* the last write to its own decoder, 0 = none yet */
 	bool noclock;		/* its pcr held back on the shadow, see shadow_on() */
 	bool shadow_lost;	/* its dvr went away under us */
+	bool regroup;		/* its first decoder left, see xout_alone() */
 	bool tap_again;		/* a pid of its tap was let go, see pes_note() */
 	bool stale;		/* a dark period ended; set up anew */
 	bool ahead;		/* starts from what was kept ready, see ahead_take() */
@@ -1213,6 +1214,25 @@ static bool is_shadow(int node)
 	return false;
 }
 
+#ifdef DMXCSA_NEUTRINO
+/* a node a path feeds its decoders through right now */
+static bool is_shadow_now(int node)
+{
+	int i, k;
+
+	for (i = 0; i < MAX_PATHS; i++) {
+		if (paths[i].node < 0)
+			continue;
+		if (paths[i].sh == node)
+			return true;
+		for (k = 1; k < MAX_XOUT; k++)
+			if (paths[i].xsh[k] == node)
+				return true;
+	}
+	return false;
+}
+#endif
+
 /* one table shared by all demux nodes, or a copy per node (4.4 makes one
  * for every device it registers) - either way the same functions */
 static struct file_operations *dmx_fops[MAX_NODES];
@@ -1317,6 +1337,10 @@ struct dvbcsa_bs_pkt_buf *dmxcsa_buf_alloc(void);
 void dmxcsa_buf_free(struct dvbcsa_bs_pkt_buf *b);
 
 static struct file *open_dev(const char *kind, int nr, int flags);
+static void owner_later(int n);
+#ifdef DMXCSA_NEUTRINO
+static bool dec0_on(int node);
+#endif
 static struct file *open_dvr(int nr, long *err);
 struct dpath;
 static bool xout_up(struct dpath *dp, int k);
@@ -3609,7 +3633,12 @@ static bool shadow_on(struct dpath *dp, struct decf *d)
 
 	if (d->sh)
 		return true;
+#ifdef DMXCSA_NEUTRINO
+	/* alone on the node, it is fed as the first one */
+	if (k && dec0_on(dp->node) && xout_up(dp, k))
+#else
 	if (k && xout_up(dp, k))
+#endif
 		n = dp->xsh[k];
 	sh = open_dev("demux", n, O_RDWR | O_NONBLOCK);
 	if (!sh)
@@ -3804,6 +3833,7 @@ static void path_down(struct dpath *dp)
 	if (dp->dvr) {
 		own_close(dp->dvr);
 		dp->dvr = NULL;
+		owner_later(dp->sh);
 	}
 	xout_down(dp);
 	dp->pmap_n = 0;
@@ -3840,14 +3870,61 @@ static bool dvr_only_last(void)
 	return true;
 }
 
+#ifdef DMXCSA_NEUTRINO
+static bool dev_lookup(const char *name, int *minor);
+
+/* the frontends of our adapter, counted once */
+static int n_tuners(void)
+{
+	static int n = -1;
+	char name[64];
+	int minor;
+
+	if (n < 0)
+		for (n = 0; n < MAX_NODES; n++) {
+			snprintf(name, sizeof(name), "/dev/dvb/adapter%d/frontend%d", adapter, n);
+			if (!dev_lookup(name, &minor))
+				break;
+		}
+	return n;
+}
+
+/* a node behind the tuners whose dvr has not refused us */
+static bool spare_behind(void)
+{
+	int n;
+
+	for (n = n_tuners(); n < n_nodes; n++)
+		if (dmx_minor[n] >= 0 && dvr_ok(n))
+			return true;
+	return false;
+}
+#endif
+
 static bool shadow_free(const struct dpath *dp, int n)
 {
 	int i;
 
 	if (n < 1 || n >= MAX_NODES || dmx_minor[n] < 0 || node_in_use(n) || !dvr_ok(n))
 		return false;
+#ifdef DMXCSA_NEUTRINO
+	/* Neutrino takes the first nodes for its tuners, one each, and starts
+	 * its filters there the moment it first sets one to its tuner - once,
+	 * whatever they answer. So the shadows are the nodes behind them, the
+	 * last one too, and never a node it has set. A box with no node behind
+	 * them keeps the choice of the others. */
+	if (foreign_src[n] >= 0 && foreign_src[n] < dvr_src_base)
+		return false;
+	if (spare_behind()) {
+		if (n < n_tuners() || n >= n_nodes)
+			return false;
+	} else if (n > n_nodes - 2 && !(n == n_nodes - 1 && dvr_only_last())) {
+		return false;
+	}
+#else
 	if (n > n_nodes - 2 && !(n == n_nodes - 1 && dvr_only_last()))
 		return false;
+#endif
 	for (i = 0; i < MAX_PATHS; i++) {
 		int k;
 
@@ -3915,6 +3992,7 @@ static void xout_prune(struct dpath *dp)
 			continue;
 		own_close(dp->xdvr[k]);
 		dp->xdvr[k] = NULL;
+		owner_later(dp->xsh[k]);
 		dp->xsh[k] = -1;
 		say("demux%d: decoder %d left, its dvr closed", dp->node, k);
 	}
@@ -3925,8 +4003,10 @@ static void xout_down(struct dpath *dp)
 	int k;
 
 	for (k = 1; k < MAX_XOUT; k++) {
-		if (dp->xdvr[k])
+		if (dp->xdvr[k]) {
 			own_close(dp->xdvr[k]);
+			owner_later(dp->xsh[k]);
+		}
 		dp->xdvr[k] = NULL;
 		dp->xsh[k] = -1;
 	}
@@ -3962,6 +4042,11 @@ static void shadow_pick(struct dpath *dp)
 	}
 	for (k = 0; k < n_nodes; k++) {
 		n = n_nodes / 2 + ((k & 1) ? (k + 1) / 2 : -(k / 2));
+#ifdef DMXCSA_NEUTRINO
+		/* Neutrino puts its tuners on the first nodes: the last first */
+		if (spare_behind())
+			n = n_nodes - 1 - k;
+#endif
 		if (n != shadow || !shadow_fixed) {
 			if (!shadow_free(dp, n))
 				continue;
@@ -3988,17 +4073,116 @@ static bool shadow_source(struct dpath *dp)
 	return !ret;
 }
 
+#ifdef DMXCSA_NEUTRINO
+/*
+ * Neutrino sets a node to its tuner the first time it opens it, and never
+ * again. Was the node one of our shadows then, the release of our dvr there
+ * takes that setting away: once the release is through, the node gets the
+ * tuner its owner set.
+ */
+static u64 owner_due;			/* nodes to hand back to their owner */
+static unsigned long owner_jif;		/* not before */
+
+static void owner_later(int n)
+{
+	if (n < 0 || n >= 64 || foreign_src[n] < 0 || foreign_src[n] >= dvr_src_base)
+		return;
+	owner_due |= 1ULL << n;
+	owner_jif = jiffies + HZ / 5;
+}
+
+/* under the lock */
+static void owner_back(void)
+{
+	struct file *f;
+	int n, src;
+	long ret;
+
+	for (n = 0; n < n_nodes && n < 64; n++) {
+		if (!(owner_due & (1ULL << n)))
+			continue;
+		owner_due &= ~(1ULL << n);
+		src = foreign_src[n];
+		/* a shadow again meanwhile: its release comes later */
+		if (src < 0 || src >= dvr_src_base || is_shadow_now(n))
+			continue;
+		f = open_dev("demux", n, O_RDWR | O_NONBLOCK);
+		if (!f)
+			continue;
+		ret = dmx_call(f, DMX_SET_SOURCE, &src);
+		own_close(f);
+		say("demux%d: back on the source its owner set (%d): %ld", n, src, ret);
+	}
+}
+
+/* a decoder filter of the node's first decoder */
+static bool dec0_on(int node)
+{
+	int i;
+
+	for (i = 0; i < MAX_DEC; i++)
+		if (dec[i].f && dec[i].node == node && dec[i].par.pes_type < 5)
+			return true;
+	return false;
+}
+
+/*
+ * A further decoder kept its own shadow after the first one left - a picture
+ * in picture whose service the main picture no longer shows. It then takes
+ * the path's shadow, and the other is free for the next service. When the
+ * first one comes back, the further one gets its own again, where one is
+ * free.
+ */
+static bool xout_alone(struct dpath *dp)
+{
+	int i, k, n;
+
+	for (k = 1; k < MAX_XOUT; k++)
+		if (dp->xdvr[k])
+			return !dec0_on(dp->node);
+	if (!dec0_on(dp->node))
+		return false;
+	for (i = 0; i < MAX_DEC; i++)
+		if (dec[i].f && dec[i].sh && dec[i].node == dp->node &&
+		    dec[i].par.pes_type < 20 && dec_index(&dec[i].par) &&
+		    dec[i].shn == dp->sh)
+			break;
+	if (i == MAX_DEC)
+		return false;
+	for (n = 1; n < n_nodes; n++)
+		if (n != dp->sh && shadow_free(dp, n))
+			return true;
+	return false;
+}
+#else
+static void owner_later(int n)
+{
+}
+#endif
+
 /* someone else set a source on a node */
 static void note_source(struct file *f, unsigned long arg)
 {
 	int node = node_of(f), src, i;
+#ifdef DMXCSA_NEUTRINO
+	int k;
+#endif
 
 	if (node < 0 || get_user(src, (int __user *)arg))
 		return;
 	foreign_src[node] = src;
-	for (i = 0; i < MAX_PATHS; i++)
-		if (node == paths[i].sh && paths[i].node >= 0 && src < dvr_src_base)
+	for (i = 0; i < MAX_PATHS; i++) {
+		if (paths[i].node < 0 || src >= dvr_src_base)
+			continue;
+		if (node == paths[i].sh)
 			paths[i].shadow_lost = true;
+#ifdef DMXCSA_NEUTRINO
+		/* a further decoder's shadow moves as well */
+		for (k = 1; k < MAX_XOUT; k++)
+			if (node == paths[i].xsh[k])
+				paths[i].shadow_lost = true;
+#endif
+	}
 }
 
 static void stats_zap(int node);
@@ -6317,12 +6501,23 @@ static int worker_fn(void *arg)
 				st_tap_again++;
 			}
 		}
-		if (node >= 0 && (!node_wanted(node) || dp->shadow_lost || dp->stale)) {
+#ifdef DMXCSA_NEUTRINO
+		/* after the dvr's release, which may come later */
+		if (owner_due && !time_before(jiffies, owner_jif))
+			owner_back();
+		/* a zap on the node keeps its filters: they go only when the
+		 * service leaves the node, so at once */
+		if (node >= 0 && xout_alone(dp))
+			dp->regroup = true;
+#endif
+		if (node >= 0 && (!node_wanted(node) || dp->shadow_lost || dp->stale || dp->regroup)) {
 			want = node_wanted(node) ? node : -1;
 			/* not again at once, should no free node be left */
 			if (dp->shadow_lost) {
 				say("demux%d was taken by its owner, the shadow moves", dp->sh);
 				dp->retry_jif = jiffies + HZ / 5;
+			} else if (dp->regroup) {
+				say("demux%d: its first decoder left, the next takes its shadow", node);
 			} else if (dp->stale) {
 				say("demux%d: a word opens again after a dark period, the decoder starts over",
 				    node);
@@ -6335,6 +6530,7 @@ static int worker_fn(void *arg)
 			}
 			dp->shadow_lost = false;
 			dp->stale = false;
+			dp->regroup = false;
 			/* the same service goes on: its numbers and delay stay;
 			 * not after a zap, where the next comes on the same node */
 			if (want >= 0)
