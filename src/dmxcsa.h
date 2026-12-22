@@ -242,6 +242,7 @@ static inline struct proc_dir_entry *proc_create(const char *name, mode_t mode,
 #define BATCH_MAX	128
 #define MAX_SLOTS	16
 #define MAX_PIDS	8
+#define MAX_RDR		16	/* demux files read at once */
 #define ALGO_CSA	0
 #define ALGO_CSA_ALT	3
 

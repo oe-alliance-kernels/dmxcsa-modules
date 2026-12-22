@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/seq_file.h>
 #include <linux/math64.h>
+#include "dmxcsa.h"
 
 /* module attributes are const from 6.14 on */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 14, 0)
@@ -93,6 +94,70 @@ static inline void seq_cpu(struct seq_file *m, u64 worker_ns, u64 reader_ns, u64
 		   t, tt, w, wt, r, rt);
 }
 
+/* the counters since the module was loaded, as a backend has them */
+struct dmxcsa_since {
+	u64 age_ns, services, worker_ns, reader_ns;
+	u64 scrambled, descrambled, nokey, pes_ok, pes_bad;
+	u64 memo_miss, memo_hit;		/* packets shared by two paths */
+	u64 cw[2];
+	int crccws;				/* -1 too few words yet, else bent */
+	u64 ioctl, ioctl_known;
+	int last_ca;
+	const char *tap_kind;
+	u64 tap_ovf, tap_cc, tap_split, tap_again, tap_readd, tap_silent;
+	bool pace;				/* the pace line, and its values */
+	u64 pace_late, pace_close, pace_rebase, pace_drop;
+	u32 pace_block_kb;
+	u64 moved, back, carried, restarts, stc;
+	bool restarts_known;			/* a decoder we can start again */
+	int fcc_devices;
+	u64 fcc_taken;
+	void (*pti)(struct seq_file *m);	/* a line of the transport processor's */
+	u64 relinks, mosaic_held, mosaic_quiet;
+	u64 reads, bytes, writes, werrs;
+	long werr_last;
+	u64 xdrop;
+	bool unfed_shown;
+	u64 unfed;
+	u64 waits[2];				/* for a word: readers, decoders */
+	int wait_ms[2];
+	u64 rd_reads, rd_bytes, rd_fed;
+};
+
+/* a reader of a demux node, a recording or a picture in picture */
+struct dmxcsa_reader {
+	int node;
+	bool descrambled, delayed;
+	size_t used_kb, size_kb;		/* its line, if delayed */
+	u64 dropped;
+	u16 sid;
+	const char *what;
+};
+
+/* a descrambler slot with words */
+struct dmxcsa_slot {
+	int node;
+	unsigned int index;
+	bool alt, even, odd, mode_known;
+	u8 ecm_mode;
+	int npid;
+	u16 pid[MAX_PIDS];
+	u64 done, in;
+};
+
+/* what the backend's part of /proc/dmxcsa fills in */
+struct dmxcsa_page {
+	struct dmxcsa_since since;
+	struct dmxcsa_reader rdr[MAX_RDR];
+	int nrdr;
+	struct dmxcsa_slot slot[MAX_SLOTS];
+	int nslot;
+};
+
+void dmxcsa_show_since(struct seq_file *m, const struct dmxcsa_since *s);
+void dmxcsa_show_readers(struct seq_file *m, const struct dmxcsa_reader *r, int n);
+void dmxcsa_show_slots(struct seq_file *m, const struct dmxcsa_slot *s, int n);
+
 /* what a backend runs, for /proc/dmxcsa: status.c writes the head - version,
  * state, last message, settings, clock, load - and the backend the rest */
 struct dmxcsa_backend {
@@ -106,8 +171,9 @@ struct dmxcsa_backend {
 	unsigned int (*fixed_khz)(void);
 	/* the last second's worker and tap reader, tenths of a percent of all cores */
 	void (*load)(u32 *worker, u32 *reader);
-	/* the rest of the page, for as many paths as paths() found */
-	void (*body)(struct seq_file *m, int paths);
+	/* the rest of the page, for as many paths as paths() found; p is
+	 * zeroed, for what the backend fills in */
+	void (*body)(struct seq_file *m, int paths, struct dmxcsa_page *p);
 };
 
 void dmxcsa_proc_init(const struct dmxcsa_backend *b);

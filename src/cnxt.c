@@ -1909,7 +1909,6 @@ static void drain(void *buf, struct reasm *r)
  * word is in time for a recording as well. Once a reader has a path, all it
  * reads goes through it, so nothing overtakes anything.
  */
-#define MAX_RDR		16
 
 static void *sec_buffer_ch(void *cbuf);
 static void *cbuf_writer(void *cbuf);
@@ -4097,70 +4096,6 @@ static unsigned int fixed_khz(void)
 	return arm_mhz * 1000;
 }
 
-static void show_since_load(struct seq_file *m, const struct totals *t)
-{
-	u64 now = local_clock();
-
-	seq_puts(m, "\nsince load: ");
-	seq_age(m, now - load_ns);
-	seq_printf(m, ", %u service%s", n_sess, n_sess == 1 ? "" : "s");
-	seq_cpu(m, t->cpu_ns, 0, now - load_ns);
-	seq_putc(m, '\n');
-
-	label(m, "packets");
-	seq_printf(m, "%llu scrambled, %llu descrambled, %llu without key\n",
-		   t->scr, t->desc, t->nokey);
-	label(m, "pes starts");
-	seq_printf(m, "%llu ok, %llu bad\n", t->pes_ok, t->pes_bad);
-	label(m, "words");
-	seq_printf(m, "even %llu, odd %llu", t->cw[0], t->cw[1]);
-	if (st_cw_halves >= 8)
-		seq_puts(m, cw_bent() ? ", crccws ENABLED" : ", crccws disabled (ok)");
-	seq_putc(m, '\n');
-	label(m, "ca ioctls");
-	seq_printf(m, "%llu seen, %llu used, last on ca%d\n", st_ioctl, st_ioctl_known,
-		   last_ca_id);
-	label(m, "tap");
-	seq_printf(m, TAP_KIND "%llu overflows, %llu continuity gaps,\n" CONT
-		   "%llu split packets joined, set up again %llu times,\n" CONT
-		   "%llu pids on their own\n", "recording", t->tap_ovf, t->tap_cc,
-		   t->tap_split, t->tap_again, st_tap_readd);
-	label(m, "decoders");
-	seq_printf(m, "%llu filters moved, %llu back, %llu passed, started again %llu,\n",
-		   (u64)n_take + n_atake, (u64)n_back + n_aback, 0ULL, (u64)n_take);
-	seq_printf(m, CONT "%llu clock queries\n", 0ULL);
-	if (relink) {
-		label(m, "relinked");
-		seq_printf(m, "%llu pids\n", 0ULL);
-	}
-	label(m, "io");
-	seq_printf(m, "%llu reads (%llu MB), %llu writes, %llu write errors",
-		   t->reads, t->bytes >> 20, t->writes, t->werrs);
-	if (t->werrs)
-		seq_printf(m, " (last %ld)", st_werr_last);
-	seq_putc(m, '\n');
-	label(m, "time");
-	seq_printf(m, "read %llu, checked %llu, taken %llu, packets %llu, csa %llu,\n" CONT
-		   "written %llu ms, %llu batches, %llu packets\n",
-		   div_u64(cost_ns[COST_READ], NSEC_PER_MSEC),
-		   div_u64(cost_ns[COST_CHECK], NSEC_PER_MSEC),
-		   div_u64(cost_ns[COST_TAKE], NSEC_PER_MSEC),
-		   div_u64(cost_ns[COST_RUN] - min(cost_ns[COST_RUN], cost_ns[COST_CSA]), NSEC_PER_MSEC),
-		   div_u64(cost_ns[COST_CSA], NSEC_PER_MSEC),
-		   div_u64(cost_ns[COST_FEED], NSEC_PER_MSEC), cost_batches, cost_lanes);
-	if (st_waits[1]) {
-		label(m, "waited");
-		seq_printf(m, "%llu times for a word of the decoder's, %d ms at most\n",
-			   st_waits[1], st_wait_ms[1]);
-	}
-	label(m, "readers");
-	seq_printf(m, "%llu reads, %llu bytes", st_rd_reads, st_rd_bytes);
-	if (st_waits[0])
-		seq_printf(m, ", waited %llu times for a word, %d ms at most",
-			   st_waits[0], st_wait_ms[0]);
-	seq_putc(m, '\n');
-}
-
 /* under the lock */
 static void show_service(struct seq_file *m, const struct totals *now, const char *video)
 {
@@ -4285,71 +4220,96 @@ static void show_decoders(struct seq_file *m)
 	seq_puts(m, "none\n");
 }
 
+/* the counters since load, for status.c; under the lock */
+static void since_fill(struct dmxcsa_since *s, const struct totals *t)
+{
+	s->age_ns = local_clock() - load_ns;
+	s->services = n_sess;
+	s->worker_ns = t->cpu_ns;
+	s->scrambled = t->scr;
+	s->descrambled = t->desc;
+	s->nokey = t->nokey;
+	s->pes_ok = t->pes_ok;
+	s->pes_bad = t->pes_bad;
+	s->cw[0] = t->cw[0];
+	s->cw[1] = t->cw[1];
+	s->crccws = st_cw_halves >= 8 ? cw_bent() : -1;
+	s->ioctl = st_ioctl;
+	s->ioctl_known = st_ioctl_known;
+	s->last_ca = last_ca_id;
+	s->tap_kind = "recording";
+	s->tap_ovf = t->tap_ovf;
+	s->tap_cc = t->tap_cc;
+	s->tap_split = t->tap_split;
+	s->tap_again = t->tap_again;
+	s->tap_readd = st_tap_readd;
+	/* the driver frees a pid with its channel and starts the decoder
+	 * again on ours each time: nothing passed, no clock asked */
+	s->moved = (u64)n_take + n_atake;
+	s->back = (u64)n_back + n_aback;
+	s->restarts_known = true;
+	s->restarts = n_take;
+	s->reads = t->reads;
+	s->bytes = t->bytes;
+	s->writes = t->writes;
+	s->werrs = t->werrs;
+	s->werr_last = st_werr_last;
+	s->waits[0] = st_waits[0];
+	s->waits[1] = st_waits[1];
+	s->wait_ms[0] = st_wait_ms[0];
+	s->wait_ms[1] = st_wait_ms[1];
+	s->rd_reads = st_rd_reads;
+	s->rd_bytes = st_rd_bytes;
+}
+
 /*
- * One line per reader, as main.c's show_readers(). Neutrino has no picture in
- * picture on this box and no sound tap of its own: a reader is a recording,
- * timeshift or stream, its service the live one.
+ * The readers, as main.c's. Neutrino has no picture in picture on this box
+ * and no sound tap of its own: a reader is a recording, timeshift or stream,
+ * its service the live one. Under the lock.
  */
-static void show_readers(struct seq_file *m)
+static int readers_fill(struct dmxcsa_reader *out)
 {
 	u16 sid = svc_sid();
 	int i, n = 0;
 
-	seq_putc(m, '\n');
-	mutex_lock(&lk);
 	for (i = 0; i < MAX_RDR; i++) {
 		struct crdr *r = &rdr[i];
+		struct dmxcsa_reader *o = &out[n];
 
 		if (!r->eng || r->gone)
 			continue;
-		if (!n++)
-			seq_printf(m, "%-14s", "readers");
-		else
-			seq_puts(m, CONT);
-		seq_printf(m, "demux%d -> descrambled, line %zu of %zu KB, %llu dropped",
-			   r->unit, line_used(&r->line) >> 10, r->line.size >> 10,
-			   r->line.dropped);
-		if (sid)
-			seq_printf(m, ", service 0x%04X", sid);
-		seq_puts(m, ", recording, timeshift or stream\n");
+		o->node = r->unit;
+		o->descrambled = true;
+		o->delayed = true;
+		o->used_kb = line_used(&r->line) >> 10;
+		o->size_kb = r->line.size >> 10;
+		o->dropped = r->line.dropped;
+		o->sid = sid;
+		o->what = "recording, timeshift or stream";
+		n++;
 	}
-	mutex_unlock(&lk);
-	if (!n) {
-		seq_printf(m, "%-14s", "readers");
-		seq_puts(m, "none\n");
-	}
+	return n;
 }
 
 /* under the lock: the one slot there is, the live service's words */
-static void show_slots(struct seq_file *m, const struct totals *now)
+static int slots_fill(struct dmxcsa_slot *o, const struct totals *now)
 {
-	char b[48], pb[16];
-	bool alt = active_now();
-	u64 done = now->desc - tot_base.desc, in = now->scr - tot_base.scr;
-
 	bool h0 = slots[SLOT].have_cw[0], h1 = slots[SLOT].have_cw[1];
 
-	if (!sess || (!h0 && !h1)) {
-		seq_printf(m, "\n%-14s", "slots");
-		seq_puts(m, "none\n");
-		return;
-	}
-	seq_puts(m, "\nslots\n");
-	snprintf(b, sizeof(b), "ca%d/%u", tap_unit, 0);
-	label(m, b);
-	snprintf(b, sizeof(b), "%s%s%s", h0 ? "even" : "", h0 && h1 ? "+" : "", h1 ? "odd" : "");
-	seq_printf(m, "%-8s %-9s ", alt ? "CSA-ALT" : "hardware", b);
-	if (alt && slots[SLOT].mode_known)
-		seq_printf(m, "table 0x%02X ", slots[SLOT].ecm_mode);
-	else if (alt)
-		seq_puts(m, "table wait ");
-	else
-		seq_puts(m, "table -    ");
+	if (!sess || (!h0 && !h1))
+		return 0;
+	o->node = tap_unit;
+	o->alt = active_now();
+	o->even = h0;
+	o->odd = h1;
+	o->mode_known = slots[SLOT].mode_known;
+	o->ecm_mode = slots[SLOT].ecm_mode;
+	o->pid[o->npid++] = vpid & 0x1fff;
 	if (apid_now)
-		snprintf(pb, sizeof(pb), "%04X %04X", vpid & 0x1fff, apid_now & 0x1fff);
-	else
-		snprintf(pb, sizeof(pb), "%04X", vpid & 0x1fff);
-	seq_printf(m, " %s  %llu/%llu\n", pb, done, in);
+		o->pid[o->npid++] = apid_now & 0x1fff;
+	o->done = now->desc - tot_base.desc;
+	o->in = now->scr - tot_base.scr;
+	return 1;
 }
 
 /* what this backend runs, for /proc/dmxcsa (status.c) */
@@ -4377,7 +4337,7 @@ static void be_load(u32 *worker, u32 *reader)
 	*reader = 0;
 }
 
-static void be_body(struct seq_file *m, int act)
+static void be_body(struct seq_file *m, int act, struct dmxcsa_page *p)
 {
 	struct totals now;
 	char video[96];
@@ -4386,15 +4346,16 @@ static void be_body(struct seq_file *m, int act)
 		video_text(video, sizeof(video));
 	mutex_lock(&lk);
 	now = tot;
-	show_since_load(m, &now);
+	since_fill(&p->since, &now);
+	dmxcsa_show_since(m, &p->since);
 	if (act && sess)
 		show_service(m, &now, video);
 	show_decoders(m);
+	p->nrdr = readers_fill(p->rdr);
+	p->nslot = slots_fill(p->slot, &now);
 	mutex_unlock(&lk);
-	show_readers(m);
-	mutex_lock(&lk);
-	show_slots(m, &now);
-	mutex_unlock(&lk);
+	dmxcsa_show_readers(m, p->rdr, p->nrdr);
+	dmxcsa_show_slots(m, p->slot, p->nslot);
 }
 
 static const struct dmxcsa_backend be = {

@@ -694,10 +694,181 @@ static void show_load(struct seq_file *m)
 		   t / 10, t % 10, cores, cores == 1 ? "" : "s", w / 10, w % 10, r / 10, r % 10);
 }
 
+void dmxcsa_show_since(struct seq_file *m, const struct dmxcsa_since *s)
+{
+	seq_puts(m, "\nsince load: ");
+	seq_age(m, s->age_ns);
+	seq_printf(m, ", %llu service%s", s->services, s->services == 1 ? "" : "s");
+	seq_cpu(m, s->worker_ns, s->reader_ns, s->age_ns);
+	seq_putc(m, '\n');
+
+	label(m, "packets");
+	seq_printf(m, "%llu scrambled, %llu descrambled, %llu without key\n",
+		   s->scrambled, s->descrambled, s->nokey);
+	label(m, "pes starts");
+	seq_printf(m, "%llu ok, %llu bad\n", s->pes_ok, s->pes_bad);
+	if (s->memo_hit || s->memo_miss) {
+		label(m, "two paths");
+		seq_printf(m, "%llu packets descrambled first, %llu taken from the other\n",
+			   s->memo_miss, s->memo_hit);
+	}
+	label(m, "words");
+	seq_printf(m, "even %llu, odd %llu", s->cw[0], s->cw[1]);
+	if (s->crccws >= 0)
+		seq_puts(m, s->crccws ? ", crccws ENABLED" : ", crccws disabled (ok)");
+	seq_putc(m, '\n');
+	label(m, "ca ioctls");
+	seq_printf(m, "%llu seen, %llu used, last on ca%d\n", s->ioctl, s->ioctl_known,
+		   s->last_ca);
+	label(m, "tap");
+	seq_printf(m, TAP_KIND "%llu overflows, %llu continuity gaps,\n" CONT
+		   "%llu split packets joined, set up again %llu times,\n" CONT
+		   "%llu pids on their own", s->tap_kind, s->tap_ovf, s->tap_cc,
+		   s->tap_split, s->tap_again, s->tap_readd);
+	if (s->tap_silent)
+		seq_printf(m, ", %llu silent ones set up as a recording", s->tap_silent);
+	seq_putc(m, '\n');
+	if (s->pace) {
+		label(m, "pace");
+		seq_printf(m, "%llu late, %llu close, %llu rebased,\n"
+			   CONT "%llu dropped, blocks %u KB\n",
+			   s->pace_late, s->pace_close, s->pace_rebase,
+			   s->pace_drop, s->pace_block_kb);
+	}
+	label(m, "decoders");
+	seq_printf(m, "%llu filters moved, %llu back, %llu passed, started again ",
+		   s->moved, s->back, s->carried);
+	if (s->restarts_known)
+		seq_printf(m, "%llu,\n", s->restarts);
+	else
+		seq_puts(m, "never,\n");
+	seq_printf(m, CONT "%llu clock queries", s->stc);
+	if (s->fcc_devices)
+		seq_printf(m, ", %llu fcc picture%s taken over", s->fcc_taken,
+			   s->fcc_taken == 1 ? "" : "s");
+	seq_putc(m, '\n');
+	if (s->pti) {
+		label(m, "pti");
+		s->pti(m);
+	}
+	if (relink) {
+		label(m, "relinked");
+		seq_printf(m, "%llu pids\n", s->relinks);
+	}
+	if (s->mosaic_held || s->mosaic_quiet) {
+		label(m, "mosaic");
+		seq_printf(m, "%llu starts waited for, %llu waits ended with windows missing\n",
+			   s->mosaic_held, s->mosaic_quiet);
+	}
+	label(m, "io");
+	seq_printf(m, "%llu reads (%llu MB), %llu writes, %llu write errors",
+		   s->reads, s->bytes >> 20, s->writes, s->werrs);
+	if (s->werrs)
+		seq_printf(m, " (last %ld)", s->werr_last);
+	seq_putc(m, '\n');
+	if (s->xdrop) {
+		label(m, "further");
+		seq_printf(m, "%llu KB dropped, their dvr full\n", s->xdrop >> 10);
+	}
+	if (s->unfed_shown) {
+		label(m, "held back");
+		seq_printf(m, "%llu KB while the owner stopped its filters\n", s->unfed >> 10);
+	}
+	label(m, "time");
+	seq_printf(m, "read %llu, checked %llu, taken %llu, packets %llu, csa %llu,\n" CONT
+		   "written %llu ms, %llu batches, %llu packets\n",
+		   div_u64(cost_ns[COST_READ], NSEC_PER_MSEC),
+		   div_u64(cost_ns[COST_CHECK], NSEC_PER_MSEC),
+		   div_u64(cost_ns[COST_TAKE], NSEC_PER_MSEC),
+		   div_u64(cost_ns[COST_RUN] - min(cost_ns[COST_RUN], cost_ns[COST_CSA]), NSEC_PER_MSEC),
+		   div_u64(cost_ns[COST_CSA], NSEC_PER_MSEC),
+		   div_u64(cost_ns[COST_FEED], NSEC_PER_MSEC), cost_batches, cost_lanes);
+	if (s->waits[1]) {
+		label(m, "waited");
+		seq_printf(m, "%llu times for a word of the decoder's, %d ms at most\n",
+			   s->waits[1], s->wait_ms[1]);
+	}
+	label(m, "readers");
+	seq_printf(m, "%llu reads, %llu bytes", s->rd_reads, s->rd_bytes);
+	if (s->waits[0])
+		seq_printf(m, ", waited %llu times for a word, %d ms at most",
+			   s->waits[0], s->wait_ms[0]);
+	if (s->rd_fed)
+		seq_printf(m, ", %llu KB read along for the decoder", s->rd_fed >> 10);
+	seq_putc(m, '\n');
+}
+
+void dmxcsa_show_readers(struct seq_file *m, const struct dmxcsa_reader *r, int n)
+{
+	char b[16];
+	int i;
+
+	if (!n) {
+		seq_printf(m, "\n%-14s", "readers");
+		seq_puts(m, "none\n");
+		return;
+	}
+	seq_puts(m, "\nreaders\n");
+	for (i = 0; i < n; i++) {
+		snprintf(b, sizeof(b), "demux%d", r[i].node);
+		label(m, b);
+		if (r[i].descrambled)
+			seq_puts(m, "descrambled, ");
+		if (r[i].sid)
+			seq_printf(m, "service 0x%04X, ", r[i].sid);
+		if (r[i].delayed)
+			seq_printf(m, "line %zu of %zu KB, %llu dropped, ",
+				   r[i].used_kb, r[i].size_kb, r[i].dropped);
+		seq_printf(m, "%s\n", r[i].what);
+	}
+}
+
+void dmxcsa_show_slots(struct seq_file *m, const struct dmxcsa_slot *s, int n)
+{
+	char b[48], pb[MAX_PIDS * 5 + 1];
+	int i, j, pidw = 0, pktw = 0;
+
+	for (i = 0; i < n; i++) {
+		pidw = max(pidw, s[i].npid * 5 - 1);
+		pktw = max(pktw, snprintf(b, sizeof(b), "%llu/%llu", s[i].done, s[i].in));
+	}
+	if (!n) {
+		seq_printf(m, "\n%-14s", "slots");
+		seq_puts(m, "none\n");
+		return;
+	}
+	seq_puts(m, "\nslots\n");
+	for (i = 0; i < n; i++) {
+		int len = 0;
+
+		snprintf(b, sizeof(b), "ca%d/%u", s[i].node, s[i].index);
+		label(m, b);
+		snprintf(b, sizeof(b), "%s%s%s", s[i].even ? "even" : "",
+			 s[i].even && s[i].odd ? "+" : "", s[i].odd ? "odd" : "");
+		seq_printf(m, "%-8s %-9s ", s[i].alt ? "CSA-ALT" : "hardware", b[0] ? b : "none");
+		if (!s[i].alt)
+			seq_puts(m, "table -    ");
+		else if (s[i].mode_known)
+			seq_printf(m, "table 0x%02X ", s[i].ecm_mode);
+		else
+			seq_puts(m, "table wait ");
+		pb[0] = 0;
+		for (j = 0; j < s[i].npid; j++)
+			len += snprintf(pb + len, sizeof(pb) - len, j ? " %04X" : "%04X", s[i].pid[j]);
+		seq_printf(m, " %-*s  ", pidw, pb);
+		snprintf(b, sizeof(b), "%llu/%llu", s[i].done, s[i].in);
+		seq_printf(m, "%*s\n", pktw, b);
+	}
+}
+
 static int show(struct seq_file *m, void *v)
 {
+	struct dmxcsa_page *p = kzalloc(sizeof(*p), GFP_KERNEL);
 	char paths[PATHS_TEXT] = "";
 	int n;
+
+	if (!p)
+		return -ENOMEM;
 
 	seq_printf(m, "dmxcsa %s%s\n", DMXCSA_VERSION, DMXCSA_BUILD);
 	/* active: a path runs; enabled: none for now; disabled: switched off,
@@ -732,7 +903,8 @@ static int show(struct seq_file *m, void *v)
 	show_cpufreq(m);
 	show_load(m);
 
-	be->body(m, n);
+	be->body(m, n, p);
+	kfree(p);
 	return 0;
 }
 
