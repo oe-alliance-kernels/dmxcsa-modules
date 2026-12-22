@@ -51,6 +51,9 @@ else ifneq ($(filter CONFIG_ARCH_HI3% CONFIG_ARCH_S40,$(.VARIABLES)),)
 else ifneq ($(CONFIG_BRCMSTB)$(CONFIG_ARCH_BRCMSTB)$(CONFIG_BMIPS_GENERIC),)
   family-rebind := 23
   family-relink := 0
+else ifneq ($(CONFIG_ARCH_KRONOS),)
+  # Coolstream HD2 (cnxt.c): the tap takes what neutrino's own recordings take
+  family-tap-kb := 3008
 endif
 
 # per-box exceptions, by box or by machine: rebind-<box> := N, relink-<box> := N, pace-<box> := 0|1,
@@ -108,7 +111,7 @@ DMXCSA_PACE ?= $(call per-box,pace)
 ifneq ($(DMXCSA_PACE),)
   ccflags-y += -DDMXCSA_PACE=$(DMXCSA_PACE)
 endif
-DMXCSA_TAP_KB ?= $(call per-box,tap-kb)
+DMXCSA_TAP_KB ?= $(or $(call per-box,tap-kb),$(family-tap-kb))
 ifneq ($(DMXCSA_TAP_KB),)
   ccflags-y += -DDMXCSA_TAP_KB=$(DMXCSA_TAP_KB)
 endif
@@ -177,9 +180,9 @@ endif
 # delay line are the same
 ifneq ($(CONFIG_ARCH_KRONOS),)
   dmxcsa-cnxt := y
-  dmxcsa-objs := cnxt.o engine.o line.o status.o
+  dmxcsa-objs := cnxt.o engine.o line.o status.o params.o
 else
-  dmxcsa-objs := main.o engine.o line.o status.o
+  dmxcsa-objs := main.o engine.o line.o status.o params.o
 endif
 dmxcsa-objs += csa_neon.o \
 	libdvbcsa/src/dvbcsa_block.o \

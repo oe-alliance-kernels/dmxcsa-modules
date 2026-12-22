@@ -37,6 +37,7 @@
 #include "dvbcsa/dvbcsa.h"
 #include "dmxcsa.h"
 #include "status.h"
+#include "params.h"
 
 /* csa_kernel.c */
 struct dvbcsa_bs_pkt_buf *dmxcsa_buf_alloc(void);
@@ -57,61 +58,12 @@ static int tap_unit = TAP_UNIT_LAST;
 
 /* ---------------------------------------------------------- parameters */
 
-/* The names, defaults and meanings of the other boxes. Read when a service
- * starts, unless said otherwise. */
-static int adapter;
-module_param(adapter, int, 0444);
-
-static int enabled = 1;
-module_param(enabled, int, 0644);
-MODULE_PARM_DESC(enabled, "0 = off");
-
-int debug;
-module_param(debug, int, 0644);
-MODULE_PARM_DESC(debug, "0-3");
-
-#define MAX_DELAY_MS		6000
-static int delay = -1;
-module_param(delay, int, 0644);
-MODULE_PARM_DESC(delay, "ms: -1 auto, 0 off, 1-6000");
-
-/* the cnxt driver frees a pid with its channel: nothing to relink */
-#ifndef DMXCSA_RELINK
-#define DMXCSA_RELINK	0
-#endif
-static int relink = DMXCSA_RELINK;
-module_param(relink, int, 0644);
-MODULE_PARM_DESC(relink, "0/1");
-
-/* the tap here hands over continuously, there is nothing to pace */
-#ifndef DMXCSA_PACE
-#define DMXCSA_PACE	1
-#endif
-static int pace_on = DMXCSA_PACE;
-module_param_named(pace, pace_on, int, 0644);
-MODULE_PARM_DESC(pace, "0/1");
-
-#define PREBUFFER_MAX_MS	2000
-static int prebuffer;
-module_param(prebuffer, int, 0644);
-MODULE_PARM_DESC(prebuffer, "ms: 0 off, 1-2000");
-
-static int feed_steady = -1;
-module_param(feed_steady, int, 0644);
-MODULE_PARM_DESC(feed_steady, "-1 auto, 0/1");
-
-/* neutrino's own recordings use 9.6 MB; read when our units open */
-#ifndef DMXCSA_TAP_KB
-#define DMXCSA_TAP_KB	3008
-#endif
-static int tap_kb = DMXCSA_TAP_KB;
-module_param(tap_kb, int, 0644);
-MODULE_PARM_DESC(tap_kb, "KB, 64-8192");
-
-/* the decoder is always stopped and started again on our channel */
-static int rebind = -1;
-module_param(rebind, int, 0644);
-MODULE_PARM_DESC(rebind, "bitmask; -1 = per target");
+/* adapter, enabled, debug, delay, relink, pace, prebuffer, feed_steady,
+ * tap_kb, rebind: params.c. Here the cnxt driver frees a pid with its channel
+ * (nothing to relink), the tap hands over continuously (nothing to pace) and
+ * the decoder is always stopped and started again on our channel (nothing to
+ * rebind); tap_kb is neutrino's own recordings' 3008 KB, read when the units
+ * open. */
 
 /* only the playback demux leads to the decoder, it is the last as well */
 #define SHADOW_LAST	(-2)
