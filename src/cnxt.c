@@ -3065,11 +3065,6 @@ static int svc_ecm(char *b, size_t size, u16 sid, const char *sep)
 	return len;
 }
 
-static int pl_id(char *b, size_t n, u32 id)
-{
-	return id ? scnprintf(b, n, "0x%04X", id & 0xffff) : scnprintf(b, n, "-");
-}
-
 /* under the lock */
 static void late_note(int parity, const u8 *cw, int late, int from, int to, int result)
 {
@@ -3201,140 +3196,9 @@ static int path_video(char *b, size_t n, unsigned int *fps)
 
 /* ------------------------------------------------------- sysfs: outputs */
 
-/*
- * /sys/module/dmxcsa/outputs: a line for each place descrambled data goes
- * to, as on the other boxes; here only the decoder. Service and transport
- * stream come from the tables neutrino reads, the tuner from its last tune.
- */
-/* the readers' lines of outputs, as main.c's for a reader: role dvr, no
- * decoder, counts of its own engine since it came up */
-static int readers_lines(char *buf, size_t size, u16 sid, int ms, int aut, u64 raises)
-{
-	u64 now_ns = ktime_get_ns();
-	int i, len = 0, lead;
-
-	mutex_lock(&lk);
-	for (i = 0; i < MAX_RDR; i++) {
-		struct crdr *r = &rdr[i];
-		struct engine_count c = {0};
-		bool has_lead;
-		int kp;
-
-		if (!r->eng || r->gone)
-			continue;
-		engine_count_add(r->eng, &c);
-		kp = engine_parity(r->eng);
-		has_lead = engine_lead(r->eng, &lead);
-		len += scnprintf(buf + len, size - len, "demux%d fe=", r->unit);
-		if (READ_ONCE(sess_fe) >= 0)
-			len += scnprintf(buf + len, size - len, "%d", READ_ONCE(sess_fe));
-		else
-			len += scnprintf(buf + len, size - len, "-");
-		len += scnprintf(buf + len, size - len, " sid=");
-		len += pl_id(buf + len, size - len, sid);
-		len += scnprintf(buf + len, size - len, " tsid=");
-		len += pl_id(buf + len, size - len, READ_ONCE(ts_tsid));
-		len += scnprintf(buf + len, size - len, " onid=");
-		len += pl_id(buf + len, size - len, READ_ONCE(ts_onid));
-		len += scnprintf(buf + len, size - len, " role=dvr dec=- shadow=- decsid=- ecm=");
-		if (!svc_ecm(buf + len, size - len, sid, "/"))
-			len += scnprintf(buf + len, size - len, "-");
-		else
-			len += strlen(buf + len);
-		len += scnprintf(buf + len, size - len, " even=%llu odd=%llu key=%s lead=",
-				 c.cw[0], c.cw[1], kp < 0 ? "-" : kp ? "odd" : "even");
-		if (has_lead)
-			len += scnprintf(buf + len, size - len, "%d", lead);
-		else
-			len += scnprintf(buf + len, size - len, "-");
-		len += scnprintf(buf + len, size - len,
-				 " delay=%d auto=%d raised=%llu ahead=0 video=- fps=0 since=%llu",
-				 ms, aut, raises, div_u64(now_ns - r->start_ns, NSEC_PER_MSEC));
-		len += scnprintf(buf + len, size - len,
-				 " scrambled=%llu descrambled=%llu nokey=%llu pesbad=%llu"
-				 " dropped=%llu werrs=0 bytes=%llu\n",
-				 c.scrambled, c.descrambled, c.nokey, c.pes_bad,
-				 r->line.dropped, r->bytes);
-	}
-	mutex_unlock(&lk);
-	return len;
-}
-
-static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNER *k,
-			  char *buf)
-{
-	struct totals now, base;
-	char video[24];
-	unsigned int fps;
-	u64 since;
-	int len = 0, kp, ms, aut, lead;
-	u64 raises;
-	bool sw, has_lead;
-	u16 sid;
-
-	if (!active_now())
-		return 0;
-	path_video(video, sizeof(video), &fps);
-	sid = svc_sid();
-	mutex_lock(&lk);
-	now = tot;
-	base = tot_base;
-	since = div_u64(local_clock() - sess_ns, NSEC_PER_MSEC);
-	sw = swapped;
-	kp = engine_parity(eng);
-	ms = line_on ? nd.ms : 0;
-	aut = line_on && nd.automatic;
-	raises = nd.raises;
-	has_lead = engine_lead(eng, &lead);
-	mutex_unlock(&lk);
-	len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d fe=", tap_unit);
-	if (READ_ONCE(sess_fe) >= 0)
-		len += scnprintf(buf + len, PAGE_SIZE - len, "%d", READ_ONCE(sess_fe));
-	else
-		len += scnprintf(buf + len, PAGE_SIZE - len, "-");
-	len += scnprintf(buf + len, PAGE_SIZE - len, " sid=");
-	len += pl_id(buf + len, PAGE_SIZE - len, sid);
-	len += scnprintf(buf + len, PAGE_SIZE - len, " tsid=");
-	len += pl_id(buf + len, PAGE_SIZE - len, READ_ONCE(ts_tsid));
-	len += scnprintf(buf + len, PAGE_SIZE - len, " onid=");
-	len += pl_id(buf + len, PAGE_SIZE - len, READ_ONCE(ts_onid));
-	len += scnprintf(buf + len, PAGE_SIZE - len, " role=main dec=0 shadow=");
-	if (sw)
-		len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d", DMA_UNIT);
-	else
-		len += scnprintf(buf + len, PAGE_SIZE - len, "-");
-	len += scnprintf(buf + len, PAGE_SIZE - len, " decsid=");
-	len += pl_id(buf + len, PAGE_SIZE - len, sid);
-	len += scnprintf(buf + len, PAGE_SIZE - len, " ecm=");
-	if (!svc_ecm(buf + len, PAGE_SIZE - len, sid, ","))
-		len += scnprintf(buf + len, PAGE_SIZE - len, "-");
-	else
-		len += strlen(buf + len);
-	len += scnprintf(buf + len, PAGE_SIZE - len,
-			 " even=%llu odd=%llu key=%s lead=",
-			 now.cw[0] - base.cw[0], now.cw[1] - base.cw[1],
-			 kp < 0 ? "-" : kp ? "odd" : "even");
-	if (has_lead)
-		len += scnprintf(buf + len, PAGE_SIZE - len, "%d", lead);
-	else
-		len += scnprintf(buf + len, PAGE_SIZE - len, "-");
-	len += scnprintf(buf + len, PAGE_SIZE - len,
-			 " delay=%d auto=%d raised=%llu ahead=0 video=%s fps=%u since=%llu",
-			 ms, aut, raises, video, fps, since);
-	len += scnprintf(buf + len, PAGE_SIZE - len,
-			 " scrambled=%llu descrambled=%llu nokey=%llu pesbad=%llu"
-			 " dropped=%llu werrs=%llu bytes=%llu\n",
-			 now.scr - base.scr, now.desc - base.desc, now.nokey - base.nokey,
-			 now.pes_bad - base.pes_bad, now.tap_ovf - base.tap_ovf,
-			 now.werrs - base.werrs, now.bytes - base.bytes);
-	len += readers_lines(buf + len, PAGE_SIZE - len, sid, ms, aut, raises);
-	return len;
-}
-
-static struct module_attribute outputs_attr = __ATTR_RO(outputs);
 
 static struct module_attribute *attrs[] = {
-	&active_attr, &shadows_attr, &dmxcsa_latecw_attr, &dmxcsa_badcw_attr, &dmxcsa_drops_attr, &outputs_attr,
+	&active_attr, &shadows_attr, &dmxcsa_latecw_attr, &dmxcsa_badcw_attr, &dmxcsa_drops_attr, &dmxcsa_outputs_attr,
 };
 
 /* -------------------------------------------------------------- worker */
@@ -4202,6 +4066,94 @@ static void decoders_fill(struct dmxcsa_decoders *v)
 	v->nfilter = f - v->f;
 }
 
+/* the lines of the outputs file, for status.c: the main picture, then each
+ * reader; the ca systems apart by "/", as main.c has them */
+static int be_outputs(struct dmxcsa_outline *out, int max)
+{
+	struct dmxcsa_outline *o = out;
+	struct totals now, base;
+	char video[24];
+	unsigned int fps;
+	u64 t = ktime_get_ns();
+	int i, fe, ms, aut;
+	u64 raises;
+	u16 sid;
+
+	if (!active_now())
+		return 0;
+	path_video(video, sizeof(video), &fps);
+	sid = svc_sid();
+	fe = READ_ONCE(sess_fe);
+	mutex_lock(&lk);
+	now = tot;
+	base = tot_base;
+	ms = line_on ? nd.ms : 0;
+	aut = line_on && nd.automatic;
+	raises = nd.raises;
+
+	o->node = tap_unit;
+	o->fe = fe;
+	o->sid = sid;
+	o->tsid = READ_ONCE(ts_tsid);
+	o->onid = READ_ONCE(ts_onid);
+	o->role = "main";
+	o->decs = 1;
+	o->dsh[0] = swapped ? DMA_UNIT + 1 : 0;
+	o->dsid[0] = sid;
+	svc_ecm(o->ecm, sizeof(o->ecm), sid, "/");
+	o->even = now.cw[0] - base.cw[0];
+	o->odd = now.cw[1] - base.cw[1];
+	o->key = engine_parity(eng);
+	o->has_lead = engine_lead(eng, &o->lead);
+	o->delay = ms;
+	o->automatic = aut;
+	o->raises = raises;
+	memcpy(o->video, video, sizeof(o->video));
+	o->fps = fps;
+	o->since_ms = div_u64(local_clock() - sess_ns, NSEC_PER_MSEC);
+	o->scrambled = now.scr - base.scr;
+	o->descrambled = now.desc - base.desc;
+	o->nokey = now.nokey - base.nokey;
+	o->pes_bad = now.pes_bad - base.pes_bad;
+	o->dropped = now.tap_ovf - base.tap_ovf;
+	o->werrs = now.werrs - base.werrs;
+	o->bytes = now.bytes - base.bytes;
+	o++;
+
+	for (i = 0; i < MAX_RDR && o < out + max; i++) {
+		struct crdr *r = &rdr[i];
+		struct engine_count c = {0};
+
+		if (!r->eng || r->gone)
+			continue;
+		engine_count_add(r->eng, &c);
+		o->node = r->unit;
+		o->fe = fe;
+		o->sid = sid;
+		o->tsid = READ_ONCE(ts_tsid);
+		o->onid = READ_ONCE(ts_onid);
+		o->role = "dvr";
+		svc_ecm(o->ecm, sizeof(o->ecm), sid, "/");
+		o->even = c.cw[0];
+		o->odd = c.cw[1];
+		o->key = engine_parity(r->eng);
+		o->has_lead = engine_lead(r->eng, &o->lead);
+		o->delay = ms;
+		o->automatic = aut;
+		o->raises = raises;
+		o->since_ms = div_u64(t - r->start_ns, NSEC_PER_MSEC);
+		o->scrambled = c.scrambled;
+		o->descrambled = c.descrambled;
+		o->nokey = c.nokey;
+		o->pes_bad = c.pes_bad;
+		o->dropped = r->line.dropped;
+		o->bytes = r->bytes;
+		o++;
+	}
+	mutex_unlock(&lk);
+	return o - out;
+}
+
 /* the counters since load, for status.c; under the lock */
 static void since_fill(struct dmxcsa_since *s, const struct totals *t)
 {
@@ -4342,6 +4294,7 @@ static const struct dmxcsa_backend be = {
 	.fixed_khz = fixed_khz,
 	.load = be_load,
 	.fill = be_fill,
+	.outputs = be_outputs,
 };
 
 /* ------------------------------------------------------- load and unload */

@@ -1102,3 +1102,101 @@ void dmxcsa_proc_exit(void)
 {
 	remove_proc_entry("dmxcsa", NULL);
 }
+
+/* ------------------------------------------- /sys/module/dmxcsa/outputs */
+
+/* a service, stream or network id: 0x10000 | id for the stream ones, 0 = not
+ * known, which is "-" */
+static int pl_id(char *b, size_t n, u32 id)
+{
+	return id ? scnprintf(b, n, "0x%04X", id & 0xffff) : scnprintf(b, n, "-");
+}
+
+static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNER *k,
+			    char *buf)
+{
+	const struct dmxcsa_backend *b = READ_ONCE(be);
+	struct dmxcsa_outline *ls;
+	int i, j, n, len = 0;
+
+	if (!b)
+		return 0;
+	ls = kcalloc(DMXCSA_OUTLINES, sizeof(*ls), GFP_KERNEL);
+	if (!ls)
+		return -ENOMEM;
+	n = b->outputs(ls, DMXCSA_OUTLINES);
+	for (i = 0; i < n; i++) {
+		const struct dmxcsa_outline *l = &ls[i];
+		int first = l->decs ? __ffs(l->decs) : -1;
+
+		/* who: node, service, transport stream, role, decoders */
+		len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d fe=", l->node);
+		if (l->fe >= 0)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "%d", l->fe);
+		else
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		len += scnprintf(buf + len, PAGE_SIZE - len, " sid=");
+		len += pl_id(buf + len, PAGE_SIZE - len, l->sid);
+		len += scnprintf(buf + len, PAGE_SIZE - len, " tsid=");
+		len += pl_id(buf + len, PAGE_SIZE - len, l->tsid);
+		len += scnprintf(buf + len, PAGE_SIZE - len, " onid=");
+		len += pl_id(buf + len, PAGE_SIZE - len, l->onid);
+		len += scnprintf(buf + len, PAGE_SIZE - len, " role=%s dec=", l->role);
+		if (!l->decs)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		for (j = 0; j < 32; j++)
+			if (l->decs & (1U << j))
+				len += scnprintf(buf + len, PAGE_SIZE - len, "%s%d",
+						 j == first ? "" : ",", j);
+		/* the shadow each decoder runs via; readers have none */
+		len += scnprintf(buf + len, PAGE_SIZE - len, " shadow=");
+		if (!l->decs)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		for (j = 0; j < 32; j++)
+			if (l->decs & (1U << j)) {
+				if (j != first)
+					len += scnprintf(buf + len, PAGE_SIZE - len, ",");
+				if (j < 8 && l->dsh[j])
+					len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d",
+							 l->dsh[j] - 1);
+				else
+					len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+			}
+		len += scnprintf(buf + len, PAGE_SIZE - len, " decsid=");
+		if (!l->decs)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		for (j = 0; j < 32; j++)
+			if (l->decs & (1U << j)) {
+				if (j != first)
+					len += scnprintf(buf + len, PAGE_SIZE - len, ",");
+				len += pl_id(buf + len, PAGE_SIZE - len, j < 8 ? l->dsid[j] : 0);
+			}
+
+		/* state: ecm pids, keys, delay, picture, age */
+		len += scnprintf(buf + len, PAGE_SIZE - len, " ecm=%s", l->ecm[0] ? l->ecm : "-");
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+				 " even=%llu odd=%llu key=%s lead=",
+				 l->even, l->odd, l->key < 0 ? "-" : l->key ? "odd" : "even");
+		if (l->has_lead)
+			len += scnprintf(buf + len, PAGE_SIZE - len, "%d", l->lead);
+		else
+			len += scnprintf(buf + len, PAGE_SIZE - len, "-");
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+				 " delay=%d auto=%d raised=%llu ahead=%d video=%s",
+				 l->delay, l->automatic, l->raises, l->ahead,
+				 l->video[0] ? l->video : "-");
+		len += scnprintf(buf + len, PAGE_SIZE - len, " fps=%u since=%llu", l->fps, l->since_ms);
+
+		/* counts since the path came up */
+		len += scnprintf(buf + len, PAGE_SIZE - len,
+				 " scrambled=%llu descrambled=%llu nokey=%llu pesbad=%llu"
+				 " dropped=%llu werrs=%llu bytes=%llu",
+				 l->scrambled, l->descrambled, l->nokey, l->pes_bad,
+				 l->dropped, l->werrs, l->bytes);
+		len += scnprintf(buf + len, PAGE_SIZE - len, "\n");
+	}
+	kfree(ls);
+	return len;
+}
+
+struct module_attribute dmxcsa_outputs_attr = __ATTR(outputs, 0444, outputs_show, NULL);

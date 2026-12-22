@@ -231,6 +231,31 @@ struct dmxcsa_page {
 };
 
 
+/* a line of /sys/module/dmxcsa/outputs: a path to a decoder or a reader */
+struct dmxcsa_outline {
+	int node, fe;				/* fe -1: no tuner known */
+	u32 sid, tsid, onid;			/* 0: not known */
+	const char *role;
+	u32 decs;				/* bits: the decoders it feeds */
+	u8 dsh[8];				/* each one's shadow plus one, 0 = none */
+	u16 dsid[8];				/* each one's service, 0 = not known */
+	char ecm[256];				/* "" = none known */
+	u64 even, odd;
+	int key;				/* parity of the output, -1 = none */
+	bool has_lead;
+	int lead;
+	int delay, automatic, ahead;
+	u64 raises;
+	char video[24];				/* "" = none */
+	unsigned int fps;
+	u64 since_ms;
+	u64 scrambled, descrambled, nokey, pes_bad, dropped, werrs, bytes;
+};
+
+#define DMXCSA_OUTLINES	(MAX_PATHS + MAX_RDR)
+
+extern struct module_attribute dmxcsa_outputs_attr;
+
 /* what a backend runs, for /proc/dmxcsa: status.c writes the page, from what
  * these tell and the page the backend fills in */
 struct dmxcsa_backend {
@@ -247,6 +272,8 @@ struct dmxcsa_backend {
 	/* the rest of the page, for as many paths as paths() found; p comes
 	 * zeroed */
 	void (*fill)(struct dmxcsa_page *p, int paths);
+	/* the lines of /sys/module/dmxcsa/outputs, at most max; they come zeroed */
+	int (*outputs)(struct dmxcsa_outline *l, int max);
 };
 
 void dmxcsa_proc_init(const struct dmxcsa_backend *b);
