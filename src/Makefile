@@ -152,6 +152,7 @@ git-past := $(if $(git-ours),$(patsubst $(git-tag)%,%,$(shell git -C $(src) desc
 git-dirty := $(if $(git-past),$(shell git -C $(src) diff --quiet --ignore-submodules=all HEAD -- . || echo -dirty))
 DMXCSA_BUILD ?= $(filter-out -0-g%,$(git-past))$(git-dirty)$(if $(DMXCSA_LABEL),-$(DMXCSA_LABEL))
 CFLAGS_main.o += -DDMXCSA_BUILD='"$(DMXCSA_BUILD)"'
+CFLAGS_cnxt.o += -DDMXCSA_BUILD='"$(DMXCSA_BUILD)"'
 
 # the module is dmxcsa, so the main source must NOT be dmxcsa.c -
 # kbuild would then silently drop it from the link
@@ -171,7 +172,16 @@ else
   TRANSPOSE_STREAM := dvbcsa_bs_transpose_stream.o
 endif
 
-dmxcsa-objs := main.o engine.o line.o csa_neon.o \
+# Coolstream HD2 (kronos) has no Linux DVB demux: the cnxt driver is driven
+# directly, see cnxt.c, which takes the place of main.c; the engine and the
+# delay line are the same
+ifneq ($(CONFIG_ARCH_KRONOS),)
+  dmxcsa-cnxt := y
+  dmxcsa-objs := cnxt.o engine.o line.o
+else
+  dmxcsa-objs := main.o engine.o line.o
+endif
+dmxcsa-objs += csa_neon.o \
 	libdvbcsa/src/dvbcsa_block.o \
 	libdvbcsa/src/dvbcsa_key.o
 # the dual build compiles csa_kernel.c and the bitslice sources into each half
@@ -185,7 +195,7 @@ else
 endif
 ifeq ($(ARCH),sh)
   dmxcsa-objs += stm_pti.o
-else
+else ifeq ($(dmxcsa-cnxt),)
   dmxcsa-objs += nexus_tap.o nexus_find.o $(playpump-objs)
 endif
 
