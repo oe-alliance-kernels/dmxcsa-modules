@@ -9561,9 +9561,11 @@ struct pathline {
 	int node;
 	u16 sid;
 	unsigned int decs;		/* bits: the decoders it feeds */
+	unsigned int vids;		/* bits: those with a picture filter */
 	u16 dsid[8];			/* the service of each, 0 = not known */
 	u8 dsh[8];			/* the shadow of each plus one, 0 = none */
 	bool reader;
+	bool main_tap;			/* see rdr_is_main() */
 	struct rdrsnap rs;		/* its pids, for the rest after the lock */
 	const char *role;		/* a reader's, see rdr_role() */
 	struct engine_count c;
@@ -9694,6 +9696,37 @@ static const char *rdr_role(const struct rdrsnap *r)
 #endif
 }
 
+/*
+ * A picture tap that is the main picture itself: where userspace feeds the
+ * first picture decoder from a tap of its own (the GTX Combo), the node's
+ * first decoder has its sound and clock filters and no picture filter, and
+ * the tap reads the picture of that decoder's service. The oldest such tap is
+ * the main picture, a later one a picture in picture of the same service.
+ *
+ * It gets no line of its own: the clock filter on the picture's pid takes the
+ * whole picture onto the shadow, so the path's line counts it already, and the
+ * tap takes each packet from the path's work (the memo in engine.c).
+ */
+static bool rdr_is_main(const struct pathline *ls, int n, int r)
+{
+	int j;
+
+	if (strcmp(ls[r].role, "pip") || !ls[r].sid)
+		return false;
+	for (j = 0; j < n; j++)
+		if (!ls[j].reader && ls[j].node == ls[r].node && (ls[j].decs & 1) &&
+		    !(ls[j].vids & 1) && ls[j].dsid[0] == ls[r].sid)
+			break;
+	if (j == n)
+		return false;
+	for (j = 0; j < n; j++)
+		if (j != r && ls[j].reader && ls[j].node == ls[r].node &&
+		    ls[j].sid == ls[r].sid && !strcmp(ls[j].role, "pip") &&
+		    ls[j].since_ms > ls[r].since_ms)
+			return false;
+	return true;
+}
+
 /* under the lock */
 static void pathline_fill(struct pathline *l, struct pbpath *p, u64 now)
 {
@@ -9758,6 +9791,8 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 			    id >= 32)
 				continue;
 			ls[n].decs |= 1U << id;
+			if (dec[j].par.pes_type % 5 == 1)
+				ls[n].vids |= 1U << id;
 			if (id < 8 && !ls[n].dsid[id])
 				ls[n].dsid[id] = pid_sid(dp->node, dec[j].par.pid);
 			if (id < 8 && !ls[n].dsh[id] && dec[j].sh && dec[j].shn < 255)
@@ -9783,11 +9818,17 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 			ls[i].role = rdr_role(&ls[i].rs);
 			ls[i].sid = rdr_sid(&ls[i].rs);
 		}
+	for (i = 0; i < n; i++)
+		if (ls[i].reader && rdr_is_main(ls, n, i))
+			ls[i].main_tap = true;
 
 	for (i = 0; i < n; i++) {
 		struct pathline *l = &ls[i];
 		unsigned int fps = 0;
 		int first = l->decs ? __ffs(l->decs) : -1;
+
+		if (l->main_tap)
+			continue;
 
 		/* who: node, service, transport stream, role, decoders */
 		len += scnprintf(buf + len, PAGE_SIZE - len, "demux%d fe=", l->node);
@@ -10416,12 +10457,15 @@ struct rdrshow {
 	bool path, delayed;
 	size_t used_kb, size_kb;
 	u64 dropped;
+	u64 start_ns;
+	bool d0, d0video;		/* decoder 0 on its node, with a picture filter */
+	u16 d0pid;			/* a pid of decoder 0 there */
 };
 
 /* under the lock */
 static int readers_take(struct rdrshow *r)
 {
-	int i, n = 0;
+	int i, j, n = 0;
 
 	for (i = 0; i < MAX_RDR; i++) {
 		struct pbpath *p = rdr[i].p;
@@ -10430,7 +10474,19 @@ static int readers_take(struct rdrshow *r)
 			continue;
 		rdr_snap(i, &r[n].rs);
 		r[n].path = p;
+		r[n].start_ns = p ? p->start_ns : 0;
 		r[n].delayed = p && p->delayed;
+		for (j = 0; j < MAX_DEC; j++) {
+			const struct dmx_pes_filter_params *f = &dec[j].par;
+
+			if (!dec[j].f || dec[j].node != rdr[i].node || f->pes_type >= 20 ||
+			    f->pes_type / 5)
+				continue;
+			r[n].d0 = true;
+			r[n].d0pid = f->pid;
+			if (f->pes_type == DMX_PES_VIDEO0)
+				r[n].d0video = true;
+		}
 		if (r[n].delayed) {
 			r[n].used_kb = line_used(&p->line) >> 10;
 			r[n].size_kb = p->line.size >> 10;
@@ -10441,15 +10497,38 @@ static int readers_take(struct rdrshow *r)
 	return n;
 }
 
+/* what a reader is, in words; the main picture's own tap as rdr_is_main() */
+static const char *reader_what(const struct rdrshow *r, const u16 *sid,
+			       const char **role, int n, int i)
+{
+	int j;
+
+	if (!strcmp(role[i], "dvr"))
+		return "recording, timeshift or stream";
+	if (!strcmp(role[i], "audio"))
+		return "sound";
+	if (!r[i].d0 || r[i].d0video || !sid[i] || pid_sid(r[i].rs.node, r[i].d0pid) != sid[i])
+		return "picture in picture";
+	for (j = 0; j < n; j++)
+		if (j != i && r[j].rs.node == r[i].rs.node && sid[j] == sid[i] &&
+		    !strcmp(role[j], "pip") && r[j].start_ns < r[i].start_ns)
+			return "picture in picture";
+	return "main picture";
+}
+
 static void show_readers(struct seq_file *m, const struct rdrshow *r, int n)
 {
-	bool first = true;
-	u16 sid;
+	const char *role[MAX_RDR];
+	u16 sid[MAX_RDR];
 	int i;
 
+	for (i = 0; i < n; i++) {
+		role[i] = rdr_role(&r[i].rs);
+		sid[i] = rdr_sid(&r[i].rs);
+	}
 	seq_putc(m, '\n');
 	for (i = 0; i < n; i++) {
-		if (first)
+		if (!i)
 			seq_printf(m, "%-14s", "readers");
 		else
 			seq_puts(m, CONT);
@@ -10457,15 +10536,13 @@ static void show_readers(struct seq_file *m, const struct rdrshow *r, int n)
 		if (r[i].delayed)
 			seq_printf(m, ", line %zu of %zu KB, %llu dropped",
 				   r[i].used_kb, r[i].size_kb, r[i].dropped);
-		sid = rdr_sid(&r[i].rs);
-		if (sid)
-			seq_printf(m, ", service 0x%04X", sid);
-		seq_puts(m, first ? "  (recordings, timeshift, streams)\n" : "\n");
-		first = false;
+		if (sid[i])
+			seq_printf(m, ", service 0x%04X", sid[i]);
+		seq_printf(m, ", %s\n", reader_what(r, sid, role, n, i));
 	}
-	if (first) {
+	if (!n) {
 		seq_printf(m, "%-14s", "readers");
-		seq_puts(m, "none  (recordings, timeshift, streams)\n");
+		seq_puts(m, "none\n");
 	}
 }
 
@@ -10482,12 +10559,12 @@ static void show_slots(struct seq_file *m)
 		pidw = max(pidw, s->npid * 5 - 1);
 		pktw = max(pktw, snprintf(b, sizeof(b), "%llu/%llu", s->pkts_done, s->pkts_in));
 	}
-	seq_puts(m, "\nslots\n");
 	if (!pktw) {
-		label(m, "");
+		seq_printf(m, "\n%-14s", "slots");
 		seq_puts(m, "none\n");
 		return;
 	}
+	seq_puts(m, "\nslots\n");
 	for (i = 0; i < MAX_SLOTS; i++) {
 		struct slot *s = &slots[i];
 		bool alt = s->algo == ALGO_CSA_ALT;
