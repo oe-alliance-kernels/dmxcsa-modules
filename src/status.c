@@ -18,7 +18,23 @@
 #include <linux/math64.h>
 #include <linux/uaccess.h>
 #include <linux/version.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
+#include <linux/cpufreq.h>
+#include <linux/cpumask.h>
+#include "dmxcsa.h"
+#include "params.h"
 #include "status.h"
+
+/* what the build was made from, after the version on the status page only */
+#ifndef DMXCSA_BUILD
+#define DMXCSA_BUILD	""
+#endif
+
+/* what fits after "active": every path's line */
+#define PATHS_TEXT	256
+
+static const struct dmxcsa_backend *be;
 
 /* from 5.10 on, set_fs() goes away arch by arch */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0) || defined(CONFIG_SET_FS)
@@ -580,4 +596,175 @@ void dmxcsa_status_exit(void)
 {
 	kfree(tz_buf);
 	tz_buf = NULL;
+}
+
+/* --------------------------------------------------------- /proc/dmxcsa */
+
+static char lastmsg[160];
+static u64 lastmsg_ns;		/* when it was said */
+
+void say(const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(lastmsg, sizeof(lastmsg), fmt, ap);
+	va_end(ap);
+	lastmsg_ns = ktime_get_ns();
+	pr_info("dmxcsa: %s\n", lastmsg);
+}
+
+/*
+ * How the cores are clocked right now: a governor that keeps them low slows
+ * the descrambler down and leaves the decoder short. Each frequency domain once,
+ * by the first core of it, the governor behind them all - behind each where
+ * they differ.
+ */
+#ifdef CONFIG_CPU_FREQ
+static const char *cpufreq_gov(const struct cpufreq_policy *pol)
+{
+	if (pol->governor)
+		return pol->governor->name;
+	return pol->policy == CPUFREQ_POLICY_PERFORMANCE ? "performance" : "powersave";
+}
+#endif
+
+static void show_cpufreq(struct seq_file *m)
+{
+	int n = 0;
+#ifdef CONFIG_CPU_FREQ
+	char gov[CPUFREQ_NAME_LEN] = "";
+	bool same = true;
+	int cpu, pass;
+#endif
+
+	label(m, "clock");
+#ifdef CONFIG_CPU_FREQ
+	/* the first pass only finds out whether all domains run one governor */
+	for (pass = 0; pass < 2; pass++) {
+		for_each_online_cpu(cpu) {
+			struct cpufreq_policy *pol = cpufreq_cpu_get(cpu);
+
+			if (!pol)
+				continue;
+			if (pol->cpu != cpu) {
+				cpufreq_cpu_put(pol);
+				continue;
+			}
+			if (!pass) {
+				if (!gov[0])
+					snprintf(gov, sizeof(gov), "%s", cpufreq_gov(pol));
+				else if (strcmp(gov, cpufreq_gov(pol)))
+					same = false;
+			} else {
+				seq_printf(m, "%scpu%d %u of %u MHz", n++ ? ", " : "", cpu,
+					   pol->cur / 1000, pol->cpuinfo.max_freq / 1000);
+				/* the image may cap the cores below what they can do */
+				if (pol->max < pol->cpuinfo.max_freq)
+					seq_printf(m, " limited to %u", pol->max / 1000);
+				if (!same)
+					seq_printf(m, " (%s)", cpufreq_gov(pol));
+			}
+			cpufreq_cpu_put(pol);
+		}
+	}
+	if (n && same)
+		seq_printf(m, " (%s)", gov);
+#endif
+	if (!n) {
+		unsigned int khz = be->fixed_khz ? be->fixed_khz() : 0;
+
+		if (khz)
+			seq_printf(m, "%u MHz (no scaling)", khz / 1000);
+		else
+			seq_puts(m, "no cpu frequency scaling");
+	}
+	seq_puts(m, "\n");
+}
+
+static void show_load(struct seq_file *m)
+{
+	u32 w = 0, r = 0, t;
+	unsigned int cores = num_online_cpus();
+
+	be->load(&w, &r);
+	t = w + r;
+	label(m, "load");
+	seq_printf(m, "%u.%u %% of %u core%s (worker %u.%u, tap reader %u.%u)\n",
+		   t / 10, t % 10, cores, cores == 1 ? "" : "s", w / 10, w % 10, r / 10, r % 10);
+}
+
+static int show(struct seq_file *m, void *v)
+{
+	char paths[PATHS_TEXT] = "";
+	int n;
+
+	seq_printf(m, "dmxcsa %s%s\n", DMXCSA_VERSION, DMXCSA_BUILD);
+	/* active: a path runs; enabled: none for now; disabled: switched off,
+	 * with the paths the workers have yet to take down */
+	label(m, "state");
+	n = be->paths(paths, sizeof(paths));
+	seq_puts(m, !enabled ? "disabled" : n ? "active" : "enabled, idle");
+	seq_puts(m, paths);
+	seq_putc(m, '\n');
+	if (lastmsg[0]) {
+		label(m, "last");
+		seq_printf(m, "%s (", lastmsg);
+		seq_age(m, ktime_get_ns() - lastmsg_ns);
+		seq_puts(m, " ago)\n");
+	}
+	label(m, "settings");
+	seq_printf(m, "%s %u/batch, delay ", dmxcsa_bitslice(), dvbcsa_bs_batch_size());
+	if (delay < 0)
+		seq_puts(m, "automatic");
+	else if (delay)
+		seq_printf(m, "%d ms", delay);
+	else
+		seq_puts(m, "off");
+	seq_printf(m, ", rebind %d, relink %d, pace %d, tap %d KB, feed ", rebind,
+		   relink, pace_on, clamp(READ_ONCE(tap_kb), 64, 8192));
+	be->feed(m);
+	if (READ_ONCE(prebuffer))
+		seq_printf(m, ", prebuffer %d ms", clamp(READ_ONCE(prebuffer), 0, PREBUFFER_MAX_MS));
+	if (be->settings)
+		be->settings(m);
+	seq_putc(m, '\n');
+	show_cpufreq(m);
+	show_load(m);
+
+	be->body(m, n);
+	return 0;
+}
+
+static int popen(struct inode *ip, struct file *fp)
+{
+	return single_open(fp, show, NULL);
+}
+
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)
+static const struct proc_ops pops = {
+	.proc_open = popen,
+	.proc_read = seq_read,
+	.proc_lseek = seq_lseek,
+	.proc_release = single_release,
+};
+#else
+static const struct file_operations pops = {
+	.owner = THIS_MODULE,
+	.open = popen,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+#endif
+
+void dmxcsa_proc_init(const struct dmxcsa_backend *b)
+{
+	be = b;
+	proc_create("dmxcsa", 0444, NULL, &pops);
+}
+
+void dmxcsa_proc_exit(void)
+{
+	remove_proc_entry("dmxcsa", NULL);
 }

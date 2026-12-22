@@ -154,8 +154,7 @@ git-tag := $(if $(git-ours),$(shell git -C $(src) describe --tags --abbrev=0 2>/
 git-past := $(if $(git-ours),$(patsubst $(git-tag)%,%,$(shell git -C $(src) describe --tags --long 2>/dev/null)))
 git-dirty := $(if $(git-past),$(shell git -C $(src) diff --quiet --ignore-submodules=all HEAD -- . || echo -dirty))
 DMXCSA_BUILD ?= $(filter-out -0-g%,$(git-past))$(git-dirty)$(if $(DMXCSA_LABEL),-$(DMXCSA_LABEL))
-CFLAGS_main.o += -DDMXCSA_BUILD='"$(DMXCSA_BUILD)"'
-CFLAGS_cnxt.o += -DDMXCSA_BUILD='"$(DMXCSA_BUILD)"'
+CFLAGS_status.o += -DDMXCSA_BUILD='"$(DMXCSA_BUILD)"'
 
 # the module is dmxcsa, so the main source must NOT be dmxcsa.c -
 # kbuild would then silently drop it from the link

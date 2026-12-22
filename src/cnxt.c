@@ -43,10 +43,6 @@
 struct dvbcsa_bs_pkt_buf *dmxcsa_buf_alloc(void);
 void dmxcsa_buf_free(struct dvbcsa_bs_pkt_buf *b);
 
-#ifndef DMXCSA_BUILD
-#define DMXCSA_BUILD	""
-#endif
-
 /* Neutrino takes demux units 0-2 on this box (live, then one per tuner for
  * recordings, streams and the small picture): the tap wants one it never
  * gives out, and falls back to 2 where the driver has no more */
@@ -287,20 +283,6 @@ static u64 last_data_ns, last_cycle_ns, last_out_ns;
 /* the last second's load, per mille of all cores */
 static u32 load_worker;
 static u64 load_tick_ns, load_cpu_ns;
-
-static char lastmsg[160];
-static u64 lastmsg_ns;
-
-void say(const char *fmt, ...)
-{
-	va_list ap;
-
-	va_start(ap, fmt);
-	vsnprintf(lastmsg, sizeof(lastmsg), fmt, ap);
-	va_end(ap);
-	lastmsg_ns = ktime_get_ns();
-	pr_info("dmxcsa: %s\n", lastmsg);
-}
 
 /* the tap runs or the decoder is ours */
 static bool active_now(void)
@@ -4098,56 +4080,6 @@ static void free_all(void)
 
 /* ---------------------------------------------------------- /proc/dmxcsa */
 
-#define LABEL	"  %-12s"
-#define CONT	"              "	/* a value going on in the next line */
-#define TAP_KIND	"%-11s"
-
-static void label(struct seq_file *m, const char *l)
-{
-	seq_printf(m, LABEL, l);
-}
-
-static void show_ts(struct seq_file *m, const char *name, u32 id)
-{
-	if (id)
-		seq_printf(m, "%s 0x%04X  ", name, id & 0xffff);
-	else
-		seq_printf(m, "%s -       ", name);
-}
-
-static void seq_age(struct seq_file *m, u64 ns)
-{
-	unsigned long s = (unsigned long)div_u64(ns, NSEC_PER_SEC);
-
-	if (s >= 3600)
-		seq_printf(m, "%luh %lum", s / 3600, (s / 60) % 60);
-	else if (s >= 60)
-		seq_printf(m, "%lum %lus", s / 60, s % 60);
-	else
-		seq_printf(m, "%lus", s);
-}
-
-/* the share of one core the work ran over a span, to a tenth; the tap is
- * read by the worker itself */
-static void seq_cpu(struct seq_file *m, u64 worker_ns, u64 span)
-{
-	u64 w = span ? div64_u64(worker_ns * 1000, span) : 0;
-	u32 wt;
-
-	w = div_u64_rem(w, 10, &wt);
-	seq_printf(m, ", cpu %llu.%u %% of a core (worker %llu.%u, tap reader 0.0)",
-		   w, wt, w, wt);
-}
-
-#ifdef CONFIG_CPU_FREQ
-static const char *cpufreq_gov(const struct cpufreq_policy *pol)
-{
-	if (pol->governor)
-		return pol->governor->name;
-	return pol->policy == CPUFREQ_POLICY_PERFORMANCE ? "performance" : "powersave";
-}
-#endif
-
 /* without cpufreq the cores run at one rate: the platform's pll tells it,
  * once at load, as it logs each time it is asked */
 static unsigned int arm_mhz;
@@ -4160,62 +4092,9 @@ static void clock_init(void)
 		arm_mhz = get() / 1000000;
 }
 
-static void show_cpufreq(struct seq_file *m)
+static unsigned int fixed_khz(void)
 {
-	int n = 0;
-#ifdef CONFIG_CPU_FREQ
-	char gov[CPUFREQ_NAME_LEN] = "";
-	bool same = true;
-	int cpu, pass;
-#endif
-
-	label(m, "clock");
-#ifdef CONFIG_CPU_FREQ
-	/* the first pass only finds out whether all domains run one governor */
-	for (pass = 0; pass < 2; pass++) {
-		for_each_online_cpu(cpu) {
-			struct cpufreq_policy *pol = cpufreq_cpu_get(cpu);
-
-			if (!pol)
-				continue;
-			if (pol->cpu != cpu) {
-				cpufreq_cpu_put(pol);
-				continue;
-			}
-			if (!pass) {
-				if (!gov[0])
-					snprintf(gov, sizeof(gov), "%s", cpufreq_gov(pol));
-				else if (strcmp(gov, cpufreq_gov(pol)))
-					same = false;
-			} else {
-				seq_printf(m, "%scpu%d %u of %u MHz", n++ ? ", " : "", cpu,
-					   pol->cur / 1000, pol->cpuinfo.max_freq / 1000);
-				if (pol->max < pol->cpuinfo.max_freq)
-					seq_printf(m, " limited to %u", pol->max / 1000);
-				if (!same)
-					seq_printf(m, " (%s)", cpufreq_gov(pol));
-			}
-			cpufreq_cpu_put(pol);
-		}
-	}
-	if (n && same)
-		seq_printf(m, " (%s)", gov);
-#endif
-	if (!n && arm_mhz)
-		seq_printf(m, "%u MHz (no scaling)", arm_mhz);
-	else if (!n)
-		seq_puts(m, "no cpu frequency scaling");
-	seq_puts(m, "\n");
-}
-
-static void show_load(struct seq_file *m)
-{
-	u32 w = READ_ONCE(load_worker);
-	unsigned int cores = num_online_cpus();
-
-	label(m, "load");
-	seq_printf(m, "%u.%u %% of %u core%s (worker %u.%u, tap reader 0.0)\n",
-		   w / 10, w % 10, cores, cores == 1 ? "" : "s", w / 10, w % 10);
+	return arm_mhz * 1000;
 }
 
 static void show_since_load(struct seq_file *m, const struct totals *t)
@@ -4225,7 +4104,7 @@ static void show_since_load(struct seq_file *m, const struct totals *t)
 	seq_puts(m, "\nsince load: ");
 	seq_age(m, now - load_ns);
 	seq_printf(m, ", %u service%s", n_sess, n_sess == 1 ? "" : "s");
-	seq_cpu(m, t->cpu_ns, now - load_ns);
+	seq_cpu(m, t->cpu_ns, 0, now - load_ns);
 	seq_putc(m, '\n');
 
 	label(m, "packets");
@@ -4311,7 +4190,7 @@ static void show_service(struct seq_file *m, const struct totals *now, const cha
 
 	seq_printf(m, "\nthis service: demux%d -> demux%d, for ", tap_unit, DMA_UNIT);
 	seq_age(m, ns);
-	seq_cpu(m, d.cpu_ns, ns);
+	seq_cpu(m, d.cpu_ns, 0, ns);
 	seq_putc(m, '\n');
 
 	label(m, "video");
@@ -4473,45 +4352,35 @@ static void show_slots(struct seq_file *m, const struct totals *now)
 	seq_printf(m, " %s  %llu/%llu\n", pb, done, in);
 }
 
-static int dmxcsa_proc_show(struct seq_file *m, void *v)
+/* what this backend runs, for /proc/dmxcsa (status.c) */
+static int be_paths(char *b, size_t size)
 {
-	struct totals now;
-	char video[96];
 	bool act = active_now();
 
-	seq_printf(m, "dmxcsa %s%s\n", DMXCSA_VERSION, DMXCSA_BUILD);
-	/* active: the tap runs; enabled: none for now; disabled: switched off */
-	label(m, "state");
-	seq_puts(m, !enabled ? "disabled" : act ? "active" : "enabled, idle");
 	if (enabled && act)
-		seq_printf(m, ", demux%d descrambled -> demux%d (dvr%d) -> decoder",
-			   tap_unit, DMA_UNIT, DMA_UNIT);
-	seq_putc(m, '\n');
-	if (lastmsg[0]) {
-		label(m, "last");
-		seq_printf(m, "%s (", lastmsg);
-		seq_age(m, ktime_get_ns() - lastmsg_ns);
-		seq_puts(m, " ago)\n");
-	}
-	label(m, "settings");
-	seq_printf(m, "%s %u/batch, delay ", dmxcsa_bitslice(), dvbcsa_bs_batch_size());
-	if (delay < 0)
-		seq_puts(m, "automatic");
-	else if (delay)
-		seq_printf(m, "%d ms", delay);
-	else
-		seq_puts(m, "off");
-	seq_printf(m, ", rebind %d, relink %d, pace %d, tap %d KB, feed ", rebind,
-		   relink, pace_on, clamp(READ_ONCE(tap_kb), 64, 8192));
+		scnprintf(b, size, ", demux%d descrambled -> demux%d (dvr%d) -> decoder",
+			  tap_unit, DMA_UNIT, DMA_UNIT);
+	return act;
+}
+
+static void be_feed(struct seq_file *m)
+{
 	if (READ_ONCE(delay) < 0 || READ_ONCE(delay) > EARLY_LAST_MS)
 		seq_puts(m, "steady, descrambled ahead");
 	else
 		seq_printf(m, "%d KB/%d ms", CH_PKTS * TS_LEN >> 10, FEED_WAIT_MS);
-	if (READ_ONCE(prebuffer))
-		seq_printf(m, ", prebuffer %d ms", clamp(READ_ONCE(prebuffer), 0, PREBUFFER_MAX_MS));
-	seq_putc(m, '\n');
-	show_cpufreq(m);
-	show_load(m);
+}
+
+static void be_load(u32 *worker, u32 *reader)
+{
+	*worker = READ_ONCE(load_worker);
+	*reader = 0;
+}
+
+static void be_body(struct seq_file *m, int act)
+{
+	struct totals now;
+	char video[96];
 
 	if (act)
 		video_text(video, sizeof(video));
@@ -4526,20 +4395,14 @@ static int dmxcsa_proc_show(struct seq_file *m, void *v)
 	mutex_lock(&lk);
 	show_slots(m, &now);
 	mutex_unlock(&lk);
-	return 0;
 }
 
-static int dmxcsa_proc_open(struct inode *inode, struct file *file)
-{
-	return single_open(file, dmxcsa_proc_show, NULL);
-}
-
-static const struct file_operations dmxcsa_proc_fops = {
-	.owner   = THIS_MODULE,
-	.open    = dmxcsa_proc_open,
-	.read    = seq_read,
-	.llseek  = seq_lseek,
-	.release = single_release,
+static const struct dmxcsa_backend be = {
+	.paths = be_paths,
+	.feed = be_feed,
+	.fixed_khz = fixed_khz,
+	.load = be_load,
+	.body = be_body,
 };
 
 /* ------------------------------------------------------- load and unload */
@@ -4602,7 +4465,7 @@ static int __init cnxt_init(void)
 		pr_err("dmxcsa: no channel control entry in the driver (%d)\n", rc);
 		goto unhook;
 	}
-	proc_create("dmxcsa", 0444, NULL, &dmxcsa_proc_fops);
+	dmxcsa_proc_init(&be);
 	for (i = 0; i < ARRAY_SIZE(attrs); i++)
 		if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &attrs[i]->attr))
 			pr_warn("dmxcsa: /sys/module/dmxcsa/%s is missing\n", attrs[i]->attr.name);
@@ -4622,7 +4485,7 @@ static void __exit cnxt_exit(void)
 
 	for (i = 0; i < ARRAY_SIZE(attrs); i++)
 		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &attrs[i]->attr);
-	remove_proc_entry("dmxcsa", NULL);
+	dmxcsa_proc_exit();
 	cancel_delayed_work_sync(&work);
 	unhook_ctrl();
 	/* the hand-back of a zap, which is proven: under the lock, the
