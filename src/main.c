@@ -248,10 +248,8 @@ struct module *dmxcsa_module_at(unsigned long addr)
 #define TAP_RECORDING	(1024 * 1024)	/* what a recording asks for */
 #define MAX_CA		24
 #define MAX_NODES	32
-#define MAX_DEC		16
 #define MAX_TAP		16
 #define RBUFSZ		(TS_LEN * 1024)
-#define MAX_PATHS	4	/* decoders fed at once: a picture in picture, four windows */
 #define MAX_XOUT	4	/* decoders of one node fed apart, see struct dpath */
 
 /* a path buffer, from vmalloc once memory is too split up for 64 KB in one
@@ -2194,7 +2192,6 @@ static struct pathcarry carry[MAX_NODES];
  */
 #define MAX_PMTF	32
 #define PMT_PIDS	24
-#define PMT_CAS		8
 struct pmtf {
 	struct file *f;
 	int node;
@@ -9280,57 +9277,6 @@ static const char *nx_why(int band)
 	return NULL;
 }
 
-static void show_tap_kind(struct seq_file *m, const struct dpath *dp, bool more)
-{
-	int band = READ_ONCE(dp->nx_band);
-	int gap = READ_ONCE(st_tap_gap);
-
-	if (READ_ONCE(dp->nx)) {
-		seq_printf(m, TAP_KIND "parser band %d", "recpump", band);
-		if (more)
-			seq_printf(m, " (demux%d)", dp->node);
-		seq_puts(m, ", continuous");
-	} else if (READ_ONCE(dp->tap)) {
-		const char *how = dp->tap_rec ? "recording" : "demux";
-		const char *why = nx_why(band);
-
-		if (tap_blocky && pace_on) {
-			seq_printf(m, TAP_KIND "demux%d (%s)", "paced", dp->node, how);
-			if (why)
-				seq_printf(m, ", %s", why);
-			seq_puts(m, ", blocks");
-			if (gap >= 0)
-				seq_printf(m, " up to %d ms apart", gap);
-			return;
-		}
-		seq_printf(m, TAP_KIND "demux%d", how, dp->node);
-		if (why)
-			seq_printf(m, ", %s", why);
-		if (dp->tap_rec && tap_why)
-			seq_printf(m, ", %s", tap_why);
-		if (tap_blocky) {
-			seq_puts(m, ", blocks");
-			if (gap >= 0)
-				seq_printf(m, " up to %d ms apart", gap);
-			seq_puts(m, ", not paced (pace=0)");
-		} else {
-			seq_puts(m, ", continuous");
-			if (gap >= 0)
-				seq_printf(m, ", gaps up to %d ms", gap);
-		}
-	} else {
-		seq_printf(m, TAP_KIND, "none");
-		if (band >= 0)
-			seq_printf(m, "recpump on parser band %d refused", band);
-		else if (band == -1)
-			seq_printf(m, "no parser band for demux%d", dp->node);
-		else if (band == NX_VTUNER)
-			seq_printf(m, "demux%d runs from a vtuner", dp->node);
-		else
-			seq_printf(m, "demux%d not set up yet", dp->node);
-	}
-}
-
 /* the slot that carries the most of the service: its key table */
 static struct slot *slot_main(void)
 {
@@ -9342,279 +9288,6 @@ static struct slot *slot_main(void)
 		    (!best || slots[i].pkts_in > best->pkts_in))
 			best = &slots[i];
 	return best;
-}
-
-/* the pace of the service playing: the lead its decoder's stream runs with;
- * under the lock */
-static void show_pace(struct seq_file *m, const struct stats *d)
-{
-	int i, lead = -1;
-	u64 n;
-
-	for (i = 0; i < MAX_PATHS; i++)
-		if (paths[i].node >= 0 && paths[i].live && paths[i].live->pace.based) {
-			lead = READ_ONCE(paths[i].live->pace.lead_ms);
-			break;
-		}
-	seq_puts(m, "on: lead ");
-	if (lead >= 0)
-		seq_printf(m, "%d ms", lead);
-	else
-		seq_puts(m, "not set yet");
-	seq_printf(m, ", blocks %u KB,\n", pace_block_size() >> 10);
-	n = READ_ONCE(st_blk_span_n);
-	if (n)
-		seq_printf(m, CONT "a block spans %llu ms of the stream, the longest %u ms,\n",
-			   div64_u64(READ_ONCE(st_blk_span_sum), n), READ_ONCE(st_blk_span_max));
-	seq_printf(m, CONT "%llu late, %llu close, %llu rebased, %llu dropped\n",
-		   d->pace_late, d->pace_close, d->pace_rebase, d->pace_drop);
-}
-
-/* under the lock; the picture read before it */
-/* the service of each decoder, its transport stream and the ca system in
- * use; under the lock */
-static void show_sids(struct seq_file *m)
-{
-	bool first = true;
-	char ca[PMT_CAS * 10 + 1];
-	int i, j, id;
-
-	for (i = 0; i < MAX_PATHS; i++) {
-		int node = paths[i].node, pid[8] = { 0 };
-		unsigned int ids = 0;
-
-		if (node < 0)
-			continue;
-		for (j = 0; j < MAX_DEC; j++) {
-			id = dec[j].par.pes_type / 5;
-			if (dec[j].f && dec[j].node == node && dec[j].par.pes_type % 5 <= 1 &&
-			    id < 8 && !(ids & (1U << id))) {
-				ids |= 1U << id;
-				pid[id] = dec[j].par.pid;
-			}
-		}
-		for (id = 0; id < 8; id++) {
-			u16 sid;
-
-			if (ids && !(ids & (1U << id)))
-				continue;
-			sid = ids ? pid_sid(node, pid[id]) : node_service(node);
-			if (!sid && ids)
-				sid = node_service(node);
-			if (first)
-				label(m, "service");
-			else
-				seq_puts(m, CONT);
-			first = false;
-			if (ids)
-				seq_printf(m, "decoder %d  ", id);
-			else
-				seq_puts(m, "decoder -  ");
-			if (sid)
-				seq_printf(m, "0x%04X  ", sid);
-			else
-				seq_puts(m, "-       ");
-			show_ts(m, "tsid", READ_ONCE(nd_tsid[node]));
-			show_ts(m, "onid", READ_ONCE(nd_onid[node]));
-			sid_ecm(ca, sizeof(ca), node, sid, " ", NULL);
-			seq_printf(m, "ca %s\n", ca[0] ? ca : "-");
-			if (!ids)
-				break;
-		}
-	}
-}
-
-static void show_service(struct seq_file *m, int npaths, const char *video)
-{
-	struct stats now, d;
-	struct slot *s;
-	bool more = npaths > 1, first;
-	size_t piece = 0;
-	u64 age_ms = div_u64(now_ns() - zap_ns, NSEC_PER_MSEC);
-	u32 kbit;
-	int i;
-
-	stats_take(&now);
-	d.reads = now.reads - zap_base.reads;
-	d.bytes = now.bytes - zap_base.bytes;
-	d.writes = now.writes - zap_base.writes;
-	d.werrs = now.werrs - zap_base.werrs;
-	d.scrambled = now.scrambled - zap_base.scrambled;
-	d.descrambled = now.descrambled - zap_base.descrambled;
-	d.nokey = now.nokey - zap_base.nokey;
-	d.probes = now.probes - zap_base.probes;
-	d.pes_ok = now.pes_ok - zap_base.pes_ok;
-	d.pes_bad = now.pes_bad - zap_base.pes_bad;
-	d.cw[0] = now.cw[0] - zap_base.cw[0];
-	d.cw[1] = now.cw[1] - zap_base.cw[1];
-	d.tap_ovf = now.tap_ovf - zap_base.tap_ovf;
-	d.tap_cc = now.tap_cc - zap_base.tap_cc;
-	d.tap_again = now.tap_again - zap_base.tap_again;
-	d.tap_split = now.tap_split - zap_base.tap_split;
-	d.pace_late = now.pace_late - zap_base.pace_late;
-	d.pace_rebase = now.pace_rebase - zap_base.pace_rebase;
-	d.pace_drop = now.pace_drop - zap_base.pace_drop;
-	d.pace_close = now.pace_close - zap_base.pace_close;
-
-	seq_puts(m, "\nthis service: ");
-	for (i = 0, first = true; i < MAX_PATHS; i++)
-		if (paths[i].node >= 0) {
-			seq_printf(m, "%sdemux%d -> demux%d", first ? "" : ", ",
-				   paths[i].node, paths[i].sh);
-			if (first && !READ_ONCE(paths[i].nx))
-				piece = paths[i].tap_size;
-			first = false;
-		}
-	seq_puts(m, ", for ");
-	seq_age(m, now_ns() - zap_ns);
-	seq_cpu(m, now.cpu_worker - zap_base.cpu_worker, now.cpu_reader - zap_base.cpu_reader,
-		now_ns() - zap_ns);
-	seq_puts(m, more ? " (numbers of all paths)\n" : "\n");
-
-	label(m, "video");
-	seq_printf(m, "%s\n", video);
-	show_sids(m);
-	label(m, "packets");
-	seq_printf(m, "%llu scrambled, %llu descrambled, %llu without key\n",
-		   d.scrambled, d.descrambled, d.nokey);
-	label(m, "pes starts");
-	seq_printf(m, "%llu ok, %llu bad\n", d.pes_ok, d.pes_bad);
-	label(m, "words");
-	seq_printf(m, "even %llu, odd %llu", d.cw[0], d.cw[1]);
-	s = slot_main();
-	if (s && s->mode_known)
-		seq_printf(m, ", table 0x%02X", s->ecm_mode);
-	else if (s)
-		seq_puts(m, ", table wait");
-	seq_printf(m, " (%llu probe%s)\n", d.probes, d.probes == 1 ? "" : "s");
-	if (cw_bent()) {
-		label(m, "");
-		seq_printf(m, "crccws ENABLED - the softcam rewrites them (%llu/%llu halves), csa-alt stays scrambled\n",
-			   st_cw_sum, st_cw_halves);
-	}
-
-	for (i = 0; i < MAX_NODES; i++) {
-		if (!nd[i].paths)
-			continue;
-		label(m, "delay");
-		if (more)
-			seq_printf(m, "demux%d: ", i);
-		seq_printf(m, "%d ms%s, raised %llu times, last late %d ms\n",
-			   nd[i].ms, nd[i].automatic ? " (automatic)" : "",
-			   nd[i].raises, nd[i].last_late);
-	}
-	for (i = 0; i < MAX_PATHS; i++) {
-		struct dpath *dp = &paths[i];
-		struct pbpath *live = dp->live;
-
-		if (dp->node < 0 || !live || !live->delayed)
-			continue;
-		label(m, "line");
-		if (more)
-			seq_printf(m, "demux%d: ", dp->node);
-		seq_printf(m, "%zu of %zu KB, %llu dropped%s\n",
-			   line_used(&live->line) >> 10, live->line.size >> 10,
-			   live->line.dropped,
-			   FEED_STOPS_WITH_OWNER && READ_ONCE(dp->feed_held) ?
-			   ", held back while the owner stopped its filters" : "");
-		if (live->steady && !live->pace.buf && nd[dp->node].ms > EARLY_LAST_MS)
-			seq_printf(m, CONT "descrambled ahead, %zu KB ready\n",
-				   line_used(&live->out) >> 10);
-	}
-
-	label(m, "tap");
-	for (i = 0, first = true; i < MAX_PATHS; i++) {
-		if (paths[i].node < 0)
-			continue;
-		if (!first)
-			seq_puts(m, CONT);
-		show_tap_kind(m, &paths[i], more);
-		seq_putc(m, '\n');
-		first = false;
-	}
-	seq_printf(m, CONT "%llu overflows, %llu continuity gaps, %llu split packets joined,\n"
-		   CONT "set up again %llu times",
-		   d.tap_ovf, d.tap_cc, d.tap_split, d.tap_again);
-	if (piece)
-		seq_printf(m, ", pieces %zu KB", piece >> 10);
-	seq_putc(m, '\n');
-	seq_printf(m, CONT "unread at most %u ms, a read took at most %u ms,\n"
-		   CONT "up to %zu KB waiting\n",
-		   READ_ONCE(st_read_pause_ms), READ_ONCE(st_read_slow_ms),
-		   READ_ONCE(st_read_waiting) >> 10);
-	if (tap_blocky) {
-		label(m, "pace");
-		if (!pace_on)
-			seq_puts(m, "off (pace=0)\n");
-		else
-			show_pace(m, &d);
-	}
-	/* the whole stream of the service, all its pids, since it started */
-	kbit = age_ms ? (u32)div64_u64(d.bytes * 8, age_ms) : 0;
-	label(m, "io");
-	seq_printf(m, "%llu reads (%llu MB, %u.%u Mbit/s), %llu writes, %llu write errors\n",
-		   d.reads, d.bytes >> 20, kbit / 1000, kbit % 1000 / 100, d.writes, d.werrs);
-	seq_printf(m, CONT "longest pause to the decoder %u ms\n", READ_ONCE(st_out_pause_ms));
-}
-
-/* under the lock */
-static void show_decoders(struct seq_file *m)
-{
-	char b[16];
-	bool first = true;
-	int i;
-
-	seq_puts(m, "\ndecoders\n");
-	for (i = 0; i < MAX_DEC; i++) {
-		if (!dec[i].f)
-			continue;
-		if (first)
-			label(m, "filters");
-		else
-			seq_puts(m, CONT);
-		first = false;
-		snprintf(b, sizeof(b), "demux%d", dec[i].node);
-		seq_printf(m, "%-6s  %04X  ", b, dec[i].par.pid);
-		seq_printf(m, "%-9s %s", pes_name(dec[i].par.pes_type, b, sizeof(b)),
-			   dec[i].running ? "running" : "stopped");
-		if (dec[i].sh && path_of(dec[i].node))
-			seq_printf(m, "  -> demux%d", dec[i].shn);
-		seq_putc(m, '\n');
-	}
-	if (first) {
-		label(m, "filters");
-		seq_puts(m, "none\n");
-	}
-	if (n_fcc_fops) {
-		label(m, "fcc");
-		seq_printf(m, "%d devices\n", n_fcc_fops);
-		/* a look without fcc_mtx: that is taken before the lock we are
-		 * under, and whoever holds it may wait for the lock */
-		for (i = 0; debug && i < MAX_FCC; i++)
-			if (fcc[i].f && fcc[i].vpid > 0)
-				seq_printf(m, CONT "tuner %d pid %04X %s\n", fcc[i].fe, fcc[i].vpid,
-					   fcc[i].taken ? "taken over" :
-					   fcc[i].pending ? "waiting for the decoder" :
-					   fcc[i].driving ? "on the decoder" : "kept ready");
-	}
-	label(m, "in use");
-	first = true;
-	for (i = 0; i < n_nodes; i++)
-		if (node_in_use(i)) {
-			seq_printf(m, "%sdemux%d", first ? "" : " ", i);
-			first = false;
-		}
-	seq_puts(m, first ? "none" : " (by others)");
-	seq_puts(m, users_lost ? ", more files than followed\n" : "\n");
-	if (nav && debug) {
-		unsigned int k, n0 = pts_hist_n;
-
-		label(m, "picture");
-		seq_puts(m, "ms per second, oldest first:");
-		for (k = n0 > PTS_HIST ? n0 - PTS_HIST : 0; k < n0; k++)
-			seq_printf(m, " %d", pts_hist[k % PTS_HIST]);
-		seq_putc(m, '\n');
-	}
 }
 
 /* a reader as /proc shows it, taken under the lock */
@@ -9680,6 +9353,279 @@ static const char *reader_what(const struct rdrshow *r, const u16 *sid,
 		    !strcmp(role[j], "pip") && r[j].start_ns < r[i].start_ns)
 			return "picture in picture";
 	return "main picture";
+}
+
+/* the tap of a path, as status.c shows it after "tap" */
+static void tap_text(char *b, size_t size, const struct dpath *dp, bool more)
+{
+	int band = READ_ONCE(dp->nx_band);
+	int gap = READ_ONCE(st_tap_gap);
+	size_t n = 0;
+
+	if (READ_ONCE(dp->nx)) {
+		n += scnprintf(b + n, size - n, TAP_KIND "parser band %d", "recpump", band);
+		if (more)
+			n += scnprintf(b + n, size - n, " (demux%d)", dp->node);
+		scnprintf(b + n, size - n, ", continuous");
+	} else if (READ_ONCE(dp->tap)) {
+		const char *how = dp->tap_rec ? "recording" : "demux";
+		const char *why = nx_why(band);
+
+		if (tap_blocky && pace_on) {
+			n += scnprintf(b + n, size - n, TAP_KIND "demux%d (%s)", "paced", dp->node, how);
+			if (why)
+				n += scnprintf(b + n, size - n, ", %s", why);
+			n += scnprintf(b + n, size - n, ", blocks");
+			if (gap >= 0)
+				scnprintf(b + n, size - n, " up to %d ms apart", gap);
+			return;
+		}
+		n += scnprintf(b + n, size - n, TAP_KIND "demux%d", how, dp->node);
+		if (why)
+			n += scnprintf(b + n, size - n, ", %s", why);
+		if (dp->tap_rec && tap_why)
+			n += scnprintf(b + n, size - n, ", %s", tap_why);
+		if (tap_blocky) {
+			n += scnprintf(b + n, size - n, ", blocks");
+			if (gap >= 0)
+				n += scnprintf(b + n, size - n, " up to %d ms apart", gap);
+			scnprintf(b + n, size - n, ", not paced (pace=0)");
+		} else {
+			n += scnprintf(b + n, size - n, ", continuous");
+			if (gap >= 0)
+				scnprintf(b + n, size - n, ", gaps up to %d ms", gap);
+		}
+	} else {
+		n += scnprintf(b + n, size - n, TAP_KIND, "none");
+		if (band >= 0)
+			scnprintf(b + n, size - n, "recpump on parser band %d refused", band);
+		else if (band == -1)
+			scnprintf(b + n, size - n, "no parser band for demux%d", dp->node);
+		else if (band == NX_VTUNER)
+			scnprintf(b + n, size - n, "demux%d runs from a vtuner", dp->node);
+		else
+			scnprintf(b + n, size - n, "demux%d not set up yet", dp->node);
+	}
+}
+
+/* the pace of the service playing: the lead its decoder's stream runs with;
+ * under the lock */
+static void pace_text(char *b, size_t size, const struct stats *d)
+{
+	size_t len = 0;
+	int i, lead = -1;
+	u64 n;
+
+	for (i = 0; i < MAX_PATHS; i++)
+		if (paths[i].node >= 0 && paths[i].live && paths[i].live->pace.based) {
+			lead = READ_ONCE(paths[i].live->pace.lead_ms);
+			break;
+		}
+	len += scnprintf(b + len, size - len, "on: lead ");
+	if (lead >= 0)
+		len += scnprintf(b + len, size - len, "%d ms", lead);
+	else
+		len += scnprintf(b + len, size - len, "not set yet");
+	len += scnprintf(b + len, size - len, ", blocks %u KB,\n", pace_block_size() >> 10);
+	n = READ_ONCE(st_blk_span_n);
+	if (n)
+		len += scnprintf(b + len, size - len,
+				 CONT "a block spans %llu ms of the stream, the longest %u ms,\n",
+				 div64_u64(READ_ONCE(st_blk_span_sum), n), READ_ONCE(st_blk_span_max));
+	scnprintf(b + len, size - len, CONT "%llu late, %llu close, %llu rebased, %llu dropped\n",
+		  d->pace_late, d->pace_close, d->pace_rebase, d->pace_drop);
+}
+
+/* the service of each decoder, its transport stream and the ca system in
+ * use; under the lock */
+static void sids_fill(struct dmxcsa_service *v)
+{
+	int i, j, id;
+
+	for (i = 0; i < MAX_PATHS; i++) {
+		int node = paths[i].node, pid[8] = { 0 };
+		unsigned int ids = 0;
+
+		if (node < 0)
+			continue;
+		for (j = 0; j < MAX_DEC; j++) {
+			id = dec[j].par.pes_type / 5;
+			if (dec[j].f && dec[j].node == node && dec[j].par.pes_type % 5 <= 1 &&
+			    id < 8 && !(ids & (1U << id))) {
+				ids |= 1U << id;
+				pid[id] = dec[j].par.pid;
+			}
+		}
+		for (id = 0; id < 8; id++) {
+			struct dmxcsa_sid *o = &v->sid[v->nsid];
+			u16 sid;
+
+			if (ids && !(ids & (1U << id)))
+				continue;
+			sid = ids ? pid_sid(node, pid[id]) : node_service(node);
+			if (!sid && ids)
+				sid = node_service(node);
+			o->dec = ids ? id : -1;
+			o->sid = sid;
+			o->tsid = READ_ONCE(nd_tsid[node]);
+			o->onid = READ_ONCE(nd_onid[node]);
+			sid_ecm(o->ca, sizeof(o->ca), node, sid, " ", NULL);
+			v->nsid++;
+			if (!ids)
+				break;
+		}
+	}
+}
+
+/* the service playing, for status.c; under the lock */
+static void service_fill(struct dmxcsa_service *v)
+{
+	struct stats now, d;
+	struct slot *s;
+	bool more;
+	int i;
+
+	stats_take(&now);
+	d.reads = now.reads - zap_base.reads;
+	d.bytes = now.bytes - zap_base.bytes;
+	d.writes = now.writes - zap_base.writes;
+	d.werrs = now.werrs - zap_base.werrs;
+	d.scrambled = now.scrambled - zap_base.scrambled;
+	d.descrambled = now.descrambled - zap_base.descrambled;
+	d.nokey = now.nokey - zap_base.nokey;
+	d.probes = now.probes - zap_base.probes;
+	d.pes_ok = now.pes_ok - zap_base.pes_ok;
+	d.pes_bad = now.pes_bad - zap_base.pes_bad;
+	d.cw[0] = now.cw[0] - zap_base.cw[0];
+	d.cw[1] = now.cw[1] - zap_base.cw[1];
+	d.tap_ovf = now.tap_ovf - zap_base.tap_ovf;
+	d.tap_cc = now.tap_cc - zap_base.tap_cc;
+	d.tap_again = now.tap_again - zap_base.tap_again;
+	d.tap_split = now.tap_split - zap_base.tap_split;
+	d.pace_late = now.pace_late - zap_base.pace_late;
+	d.pace_rebase = now.pace_rebase - zap_base.pace_rebase;
+	d.pace_drop = now.pace_drop - zap_base.pace_drop;
+	d.pace_close = now.pace_close - zap_base.pace_close;
+
+	for (i = 0; i < MAX_PATHS; i++)
+		v->npaths += paths[i].node >= 0;
+	more = v->npaths > 1;
+	v->npaths = 0;
+	for (i = 0; i < MAX_PATHS; i++) {
+		struct dpath *dp = &paths[i];
+		struct pbpath *live = dp->live;
+		struct dmxcsa_svc_path *p = &v->path[v->npaths];
+
+		if (dp->node < 0)
+			continue;
+		if (!v->npaths && !READ_ONCE(dp->nx))
+			v->piece = dp->tap_size;
+		v->npaths++;
+		p->node = dp->node;
+		p->to = dp->sh;
+		tap_text(p->tap, sizeof(p->tap), dp, more);
+		if (!live || !live->delayed)
+			continue;
+		p->delayed = true;
+		p->used_kb = line_used(&live->line) >> 10;
+		p->size_kb = live->line.size >> 10;
+		p->dropped = live->line.dropped;
+		p->held = FEED_STOPS_WITH_OWNER && READ_ONCE(dp->feed_held);
+		p->ahead = live->steady && !live->pace.buf && nd[dp->node].ms > EARLY_LAST_MS;
+		p->ahead_kb = line_used(&live->out) >> 10;
+	}
+	v->age_ns = now_ns() - zap_ns;
+	v->worker_ns = now.cpu_worker - zap_base.cpu_worker;
+	v->reader_ns = now.cpu_reader - zap_base.cpu_reader;
+
+	sids_fill(v);
+	v->scrambled = d.scrambled;
+	v->descrambled = d.descrambled;
+	v->nokey = d.nokey;
+	v->pes_ok = d.pes_ok;
+	v->pes_bad = d.pes_bad;
+	v->cw[0] = d.cw[0];
+	v->cw[1] = d.cw[1];
+	s = slot_main();
+	v->table = !s ? -2 : s->mode_known ? s->ecm_mode : -1;
+	v->probes = d.probes;
+	v->bent = cw_bent();
+	v->cw_sum = st_cw_sum;
+	v->cw_halves = st_cw_halves;
+
+	for (i = 0; i < MAX_NODES && v->ndelay < MAX_PATHS; i++) {
+		struct dmxcsa_delay *o = &v->delay[v->ndelay];
+
+		if (!nd[i].paths)
+			continue;
+		o->node = i;
+		o->ms = nd[i].ms;
+		o->automatic = nd[i].automatic;
+		o->raises = nd[i].raises;
+		o->last_late = nd[i].last_late;
+		v->ndelay++;
+	}
+
+	v->tap_ovf = d.tap_ovf;
+	v->tap_cc = d.tap_cc;
+	v->tap_split = d.tap_split;
+	v->tap_again = d.tap_again;
+	v->read_pause_ms = READ_ONCE(st_read_pause_ms);
+	v->read_slow_ms = READ_ONCE(st_read_slow_ms);
+	v->read_waiting = READ_ONCE(st_read_waiting);
+	v->pace_shown = tap_blocky;
+	if (tap_blocky && !pace_on)
+		snprintf(v->pace, sizeof(v->pace), "off (pace=0)\n");
+	else if (tap_blocky)
+		pace_text(v->pace, sizeof(v->pace), &d);
+	v->reads = d.reads;
+	v->bytes = d.bytes;
+	v->writes = d.writes;
+	v->werrs = d.werrs;
+	v->out_pause_ms = READ_ONCE(st_out_pause_ms);
+}
+
+/* the decoders' filters, for status.c; under the lock */
+static void decoders_fill(struct dmxcsa_decoders *v)
+{
+	char b[16];
+	int i;
+
+	for (i = 0; i < MAX_DEC; i++) {
+		struct dmxcsa_filter *f = &v->f[v->nfilter];
+
+		if (!dec[i].f)
+			continue;
+		f->node = dec[i].node;
+		f->pid = dec[i].par.pid;
+		snprintf(f->kind, sizeof(f->kind), "%s", pes_name(dec[i].par.pes_type, b, sizeof(b)));
+		f->running = dec[i].running;
+		f->to = dec[i].sh && path_of(dec[i].node) ? dec[i].shn : -1;
+		v->nfilter++;
+	}
+	v->fcc_devices = n_fcc_fops;
+	/* a look without fcc_mtx: that is taken before the lock we are
+	 * under, and whoever holds it may wait for the lock */
+	for (i = 0; n_fcc_fops && debug && i < MAX_FCC && v->nfcc < DMXCSA_FCC; i++)
+		if (fcc[i].f && fcc[i].vpid > 0) {
+			v->fcc[v->nfcc].fe = fcc[i].fe;
+			v->fcc[v->nfcc].pid = fcc[i].vpid;
+			v->fcc[v->nfcc].state = fcc[i].taken ? "taken over" :
+						fcc[i].pending ? "waiting for the decoder" :
+						fcc[i].driving ? "on the decoder" : "kept ready";
+			v->nfcc++;
+		}
+	for (i = 0; i < n_nodes && i < 32; i++)
+		if (node_in_use(i))
+			v->in_use |= 1U << i;
+	v->users_lost = users_lost;
+	if (nav && debug) {
+		unsigned int k, n0 = pts_hist_n;
+
+		v->picture = true;
+		for (k = n0 > PTS_HIST ? n0 - PTS_HIST : 0; k < n0 && v->npic < DMXCSA_PICTURE; k++)
+			v->pic[v->npic++] = pts_hist[k % PTS_HIST];
+	}
 }
 
 /* the counters since load, for status.c */
@@ -9838,30 +9784,24 @@ static void be_load(u32 *worker, u32 *reader)
 	*reader = READ_ONCE(load_reader);
 }
 
-static void be_body(struct seq_file *m, int n, struct dmxcsa_page *p)
+static void be_fill(struct dmxcsa_page *p, int n)
 {
 	struct rdrshow *rs = kcalloc(MAX_RDR, sizeof(*rs), GFP_KERNEL);
-	char video[96];
 	int nr = 0;
 
 	since_fill(&p->since);
-	dmxcsa_show_since(m, &p->since);
-
 	if (n)
-		video_text(video, sizeof(video));
+		video_text(p->svc.video, sizeof(p->svc.video));
 	mutex_lock(&lock);
 	if (n)
-		show_service(m, n, video);
-	show_decoders(m);
+		service_fill(&p->svc);
+	decoders_fill(&p->dec);
 	if (rs)
 		nr = readers_take(rs);
 	mutex_unlock(&lock);
 	p->nrdr = readers_fill(rs, nr, p->rdr);
 	kfree(rs);
-	dmxcsa_show_readers(m, p->rdr, p->nrdr);
-
 	p->nslot = slots_fill(p->slot);
-	dmxcsa_show_slots(m, p->slot, p->nslot);
 }
 
 static const struct dmxcsa_backend be = {
@@ -9870,7 +9810,7 @@ static const struct dmxcsa_backend be = {
 	.settings = be_settings,
 	.fixed_khz = fixed_khz,
 	.load = be_load,
-	.body = be_body,
+	.fill = be_fill,
 };
 
 /* ------------------------------------------------------------- setup */

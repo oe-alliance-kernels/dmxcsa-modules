@@ -2658,7 +2658,6 @@ static void drop_note(int kind, u64 count, u64 bytes, int a, int b)
  */
 #define MAX_SECF	48
 #define PMT_PIDS	24
-#define PMT_CAS		8
 #define MAX_PMTC	16
 #define TID_NONE	0x100
 
@@ -4096,15 +4095,13 @@ static unsigned int fixed_khz(void)
 	return arm_mhz * 1000;
 }
 
-/* under the lock */
-static void show_service(struct seq_file *m, const struct totals *now, const char *video)
+/* the service playing, for status.c; under the lock */
+static void service_fill(struct dmxcsa_service *v, const struct totals *now)
 {
+	struct dmxcsa_svc_path *p = &v->path[0];
+	struct dmxcsa_sid *s = &v->sid[0];
 	struct totals d;
-	u64 ns = local_clock() - sess_ns;
-	u64 age_ms = div_u64(ns, NSEC_PER_MSEC);
-	u32 kbit;
-	char ca[48];
-	u16 sid;
+	size_t n;
 
 	d.scr = now->scr - tot_base.scr;
 	d.desc = now->desc - tot_base.desc;
@@ -4123,101 +4120,86 @@ static void show_service(struct seq_file *m, const struct totals *now, const cha
 	d.tap_split = now->tap_split - tot_base.tap_split;
 	d.tap_again = now->tap_again - tot_base.tap_again;
 
-	seq_printf(m, "\nthis service: demux%d -> demux%d, for ", tap_unit, DMA_UNIT);
-	seq_age(m, ns);
-	seq_cpu(m, d.cpu_ns, 0, ns);
-	seq_putc(m, '\n');
-
-	label(m, "video");
-	seq_printf(m, "%s\n", video);
-	label(m, "service");
-	sid = svc_sid();
-	if (sid)
-		seq_printf(m, "decoder 0  0x%04X  ", sid);
-	else
-		seq_puts(m, "decoder 0  -       ");
-	show_ts(m, "tsid", READ_ONCE(ts_tsid));
-	show_ts(m, "onid", READ_ONCE(ts_onid));
-	svc_ecm(ca, sizeof(ca), sid, " ");
-	seq_printf(m, "ca %s\n", ca[0] ? ca : "-");
-	label(m, "packets");
-	seq_printf(m, "%llu scrambled, %llu descrambled, %llu without key\n",
-		   d.scr, d.desc, d.nokey);
-	label(m, "pes starts");
-	seq_printf(m, "%llu ok, %llu bad\n", d.pes_ok, d.pes_bad);
-	label(m, "words");
-	seq_printf(m, "even %llu, odd %llu", d.cw[0], d.cw[1]);
-	if (slots[SLOT].mode_known)
-		seq_printf(m, ", table 0x%02X", slots[SLOT].ecm_mode);
-	else
-		seq_puts(m, ", table wait");
-	seq_printf(m, " (%llu probe%s)\n", st_probes, st_probes == 1 ? "" : "s");
-	if (cw_bent()) {
-		label(m, "");
-		seq_printf(m, "crccws ENABLED - the softcam rewrites them (%llu/%llu halves), csa-alt stays scrambled\n",
-			   st_cw_sum, st_cw_halves);
-	}
-	if (line_on) {
-		label(m, "delay");
-		seq_printf(m, "%d ms%s, raised %llu times, last late %d ms\n",
-			   nd.ms, nd.automatic ? " (automatic)" : "", nd.raises, nd.last_late);
-		label(m, "line");
-		seq_printf(m, "%zu of %zu KB, %llu dropped\n", line_used(&line) >> 10,
-			   line.size >> 10, line.dropped);
-		if (nd.ms > EARLY_LAST_MS)
-			seq_printf(m, CONT "descrambled ahead, %zu KB ready\n",
-				   line_used(&out) >> 10);
-	}
-
-	label(m, "tap");
-	seq_printf(m, TAP_KIND "demux%d, continuous", "recording", tap_unit);
+	/* one path: the tap's unit into the dma unit the decoder reads */
+	v->npaths = 1;
+	p->node = tap_unit;
+	p->to = DMA_UNIT;
+	n = scnprintf(p->tap, sizeof(p->tap), TAP_KIND "demux%d, continuous", "recording", tap_unit);
 	if (st_tap_gap >= 0)
-		seq_printf(m, ", gaps up to %d ms", st_tap_gap);
-	seq_putc(m, '\n');
-	seq_printf(m, CONT "%llu overflows, %llu continuity gaps, %llu split packets joined,\n"
-		   CONT "set up again %llu times",
-		   d.tap_ovf, d.tap_cc, d.tap_split, d.tap_again);
-	if (tap_piece)
-		seq_printf(m, ", pieces %u KB", tap_piece >> 10);
-	seq_putc(m, '\n');
-	seq_printf(m, CONT "unread at most %u ms, a read took at most %u ms,\n"
-		   CONT "up to %zu KB waiting\n",
-		   st_read_pause_ms, st_read_slow_ms, st_read_waiting >> 10);
-	/* the whole stream of the service, since it started */
-	kbit = age_ms ? (u32)div64_u64(d.bytes * 8, age_ms) : 0;
-	label(m, "io");
-	seq_printf(m, "%llu reads (%llu MB, %u.%u Mbit/s), %llu writes, %llu write errors\n",
-		   d.reads, d.bytes >> 20, kbit / 1000, kbit % 1000 / 100, d.writes, d.werrs);
-	seq_printf(m, CONT "longest pause to the decoder %u ms\n", st_out_pause_ms);
+		scnprintf(p->tap + n, sizeof(p->tap) - n, ", gaps up to %d ms", st_tap_gap);
+	v->age_ns = local_clock() - sess_ns;
+	v->worker_ns = d.cpu_ns;
+
+	v->nsid = 1;
+	s->dec = 0;
+	s->sid = svc_sid();
+	s->tsid = READ_ONCE(ts_tsid);
+	s->onid = READ_ONCE(ts_onid);
+	svc_ecm(s->ca, sizeof(s->ca), s->sid, " ");
+	v->scrambled = d.scr;
+	v->descrambled = d.desc;
+	v->nokey = d.nokey;
+	v->pes_ok = d.pes_ok;
+	v->pes_bad = d.pes_bad;
+	v->cw[0] = d.cw[0];
+	v->cw[1] = d.cw[1];
+	v->table = slots[SLOT].mode_known ? slots[SLOT].ecm_mode : -1;
+	v->probes = st_probes;
+	v->bent = cw_bent();
+	v->cw_sum = st_cw_sum;
+	v->cw_halves = st_cw_halves;
+	if (line_on) {
+		v->ndelay = 1;
+		v->delay[0].node = tap_unit;
+		v->delay[0].ms = nd.ms;
+		v->delay[0].automatic = nd.automatic;
+		v->delay[0].raises = nd.raises;
+		v->delay[0].last_late = nd.last_late;
+		p->delayed = true;
+		p->used_kb = line_used(&line) >> 10;
+		p->size_kb = line.size >> 10;
+		p->dropped = line.dropped;
+		p->ahead = nd.ms > EARLY_LAST_MS;
+		p->ahead_kb = line_used(&out) >> 10;
+	}
+
+	v->tap_ovf = d.tap_ovf;
+	v->tap_cc = d.tap_cc;
+	v->tap_split = d.tap_split;
+	v->tap_again = d.tap_again;
+	v->piece = tap_piece;
+	v->read_pause_ms = st_read_pause_ms;
+	v->read_slow_ms = st_read_slow_ms;
+	v->read_waiting = st_read_waiting;
+	v->reads = d.reads;
+	v->bytes = d.bytes;
+	v->writes = d.writes;
+	v->werrs = d.werrs;
+	v->out_pause_ms = st_out_pause_ms;
 }
 
-/* under the lock */
-static void show_decoders(struct seq_file *m)
+/* the picture's and the sound's filter, for status.c; under the lock */
+static void decoders_fill(struct dmxcsa_decoders *v)
 {
-	char b[16];
-	bool first = true;
+	struct dmxcsa_filter *f = v->f;
 
-	snprintf(b, sizeof(b), "demux%d", tap_unit);
-	seq_puts(m, "\ndecoders\n");
 	if (sess) {
-		label(m, "filters");
-		seq_printf(m, "%-6s  %04X  %-9s %s", b, vpid & 0x1fff, "video", "running");
-		if (swapped)
-			seq_printf(m, "  -> demux%d", DMA_UNIT);
-		seq_putc(m, '\n');
-		first = false;
+		f->node = tap_unit;
+		f->pid = vpid & 0x1fff;
+		snprintf(f->kind, sizeof(f->kind), "video");
+		f->running = true;
+		f->to = swapped ? DMA_UNIT : -1;
+		f++;
 	}
 	if (aswapped) {
-		seq_puts(m, CONT);
-		seq_printf(m, "%-6s  %04X  %-9s %s  -> demux%d\n", b, apid_now & 0x1fff,
-			   "audio", "running", DMA_UNIT);
+		f->node = tap_unit;
+		f->pid = apid_now & 0x1fff;
+		snprintf(f->kind, sizeof(f->kind), "audio");
+		f->running = true;
+		f->to = DMA_UNIT;
+		f++;
 	}
-	if (first) {
-		label(m, "filters");
-		seq_puts(m, "none\n");
-	}
-	label(m, "in use");
-	seq_puts(m, "none\n");
+	v->nfilter = f - v->f;
 }
 
 /* the counters since load, for status.c; under the lock */
@@ -4337,25 +4319,21 @@ static void be_load(u32 *worker, u32 *reader)
 	*reader = 0;
 }
 
-static void be_body(struct seq_file *m, int act, struct dmxcsa_page *p)
+static void be_fill(struct dmxcsa_page *p, int act)
 {
 	struct totals now;
-	char video[96];
 
 	if (act)
-		video_text(video, sizeof(video));
+		video_text(p->svc.video, sizeof(p->svc.video));
 	mutex_lock(&lk);
 	now = tot;
 	since_fill(&p->since, &now);
-	dmxcsa_show_since(m, &p->since);
 	if (act && sess)
-		show_service(m, &now, video);
-	show_decoders(m);
+		service_fill(&p->svc, &now);
+	decoders_fill(&p->dec);
 	p->nrdr = readers_fill(p->rdr);
 	p->nslot = slots_fill(p->slot, &now);
 	mutex_unlock(&lk);
-	dmxcsa_show_readers(m, p->rdr, p->nrdr);
-	dmxcsa_show_slots(m, p->slot, p->nslot);
 }
 
 static const struct dmxcsa_backend be = {
@@ -4363,7 +4341,7 @@ static const struct dmxcsa_backend be = {
 	.feed = be_feed,
 	.fixed_khz = fixed_khz,
 	.load = be_load,
-	.body = be_body,
+	.fill = be_fill,
 };
 
 /* ------------------------------------------------------- load and unload */

@@ -243,6 +243,9 @@ static inline struct proc_dir_entry *proc_create(const char *name, mode_t mode,
 #define MAX_SLOTS	16
 #define MAX_PIDS	8
 #define MAX_RDR		16	/* demux files read at once */
+#define MAX_DEC		16	/* decoder filters followed */
+#define MAX_PATHS	4	/* decoders fed at once: a picture in picture, four windows */
+#define PMT_CAS		8	/* ca systems kept per service */
 #define ALGO_CSA	0
 #define ALGO_CSA_ALT	3
 

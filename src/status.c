@@ -694,7 +694,7 @@ static void show_load(struct seq_file *m)
 		   t / 10, t % 10, cores, cores == 1 ? "" : "s", w / 10, w % 10, r / 10, r % 10);
 }
 
-void dmxcsa_show_since(struct seq_file *m, const struct dmxcsa_since *s)
+static void show_since(struct seq_file *m, const struct dmxcsa_since *s)
 {
 	seq_puts(m, "\nsince load: ");
 	seq_age(m, s->age_ns);
@@ -798,7 +798,163 @@ void dmxcsa_show_since(struct seq_file *m, const struct dmxcsa_since *s)
 	seq_putc(m, '\n');
 }
 
-void dmxcsa_show_readers(struct seq_file *m, const struct dmxcsa_reader *r, int n)
+static void show_service(struct seq_file *m, const struct dmxcsa_service *v)
+{
+	bool more = v->npaths > 1;
+	u64 age_ms = div_u64(v->age_ns, NSEC_PER_MSEC);
+	u32 kbit;
+	int i;
+
+	seq_puts(m, "\nthis service: ");
+	for (i = 0; i < v->npaths; i++)
+		seq_printf(m, "%sdemux%d -> demux%d", i ? ", " : "", v->path[i].node,
+			   v->path[i].to);
+	seq_puts(m, ", for ");
+	seq_age(m, v->age_ns);
+	seq_cpu(m, v->worker_ns, v->reader_ns, v->age_ns);
+	seq_puts(m, more ? " (numbers of all paths)\n" : "\n");
+
+	label(m, "video");
+	seq_printf(m, "%s\n", v->video);
+	for (i = 0; i < v->nsid; i++) {
+		const struct dmxcsa_sid *s = &v->sid[i];
+
+		if (!i)
+			label(m, "service");
+		else
+			seq_puts(m, CONT);
+		if (s->dec >= 0)
+			seq_printf(m, "decoder %d  ", s->dec);
+		else
+			seq_puts(m, "decoder -  ");
+		if (s->sid)
+			seq_printf(m, "0x%04X  ", s->sid);
+		else
+			seq_puts(m, "-       ");
+		show_ts(m, "tsid", s->tsid);
+		show_ts(m, "onid", s->onid);
+		seq_printf(m, "ca %s\n", s->ca[0] ? s->ca : "-");
+	}
+	label(m, "packets");
+	seq_printf(m, "%llu scrambled, %llu descrambled, %llu without key\n",
+		   v->scrambled, v->descrambled, v->nokey);
+	label(m, "pes starts");
+	seq_printf(m, "%llu ok, %llu bad\n", v->pes_ok, v->pes_bad);
+	label(m, "words");
+	seq_printf(m, "even %llu, odd %llu", v->cw[0], v->cw[1]);
+	if (v->table >= 0)
+		seq_printf(m, ", table 0x%02X", v->table);
+	else if (v->table == -1)
+		seq_puts(m, ", table wait");
+	seq_printf(m, " (%llu probe%s)\n", v->probes, v->probes == 1 ? "" : "s");
+	if (v->bent) {
+		label(m, "");
+		seq_printf(m, "crccws ENABLED - the softcam rewrites them (%llu/%llu halves), csa-alt stays scrambled\n",
+			   v->cw_sum, v->cw_halves);
+	}
+
+	for (i = 0; i < v->ndelay; i++) {
+		const struct dmxcsa_delay *d = &v->delay[i];
+
+		label(m, "delay");
+		if (more)
+			seq_printf(m, "demux%d: ", d->node);
+		seq_printf(m, "%d ms%s, raised %llu times, last late %d ms\n",
+			   d->ms, d->automatic ? " (automatic)" : "", d->raises, d->last_late);
+	}
+	for (i = 0; i < v->npaths; i++) {
+		const struct dmxcsa_svc_path *p = &v->path[i];
+
+		if (!p->delayed)
+			continue;
+		label(m, "line");
+		if (more)
+			seq_printf(m, "demux%d: ", p->node);
+		seq_printf(m, "%zu of %zu KB, %llu dropped%s\n", p->used_kb, p->size_kb,
+			   p->dropped,
+			   p->held ? ", held back while the owner stopped its filters" : "");
+		if (p->ahead)
+			seq_printf(m, CONT "descrambled ahead, %zu KB ready\n", p->ahead_kb);
+	}
+
+	label(m, "tap");
+	for (i = 0; i < v->npaths; i++) {
+		if (i)
+			seq_puts(m, CONT);
+		seq_puts(m, v->path[i].tap);
+		seq_putc(m, '\n');
+	}
+	seq_printf(m, CONT "%llu overflows, %llu continuity gaps, %llu split packets joined,\n"
+		   CONT "set up again %llu times",
+		   v->tap_ovf, v->tap_cc, v->tap_split, v->tap_again);
+	if (v->piece)
+		seq_printf(m, ", pieces %zu KB", v->piece >> 10);
+	seq_putc(m, '\n');
+	seq_printf(m, CONT "unread at most %u ms, a read took at most %u ms,\n"
+		   CONT "up to %zu KB waiting\n",
+		   v->read_pause_ms, v->read_slow_ms, v->read_waiting >> 10);
+	if (v->pace_shown) {
+		label(m, "pace");
+		seq_puts(m, v->pace);
+	}
+	/* the whole stream of the service, all its pids, since it started */
+	kbit = age_ms ? (u32)div64_u64(v->bytes * 8, age_ms) : 0;
+	label(m, "io");
+	seq_printf(m, "%llu reads (%llu MB, %u.%u Mbit/s), %llu writes, %llu write errors\n",
+		   v->reads, v->bytes >> 20, kbit / 1000, kbit % 1000 / 100, v->writes, v->werrs);
+	seq_printf(m, CONT "longest pause to the decoder %u ms\n", v->out_pause_ms);
+}
+
+static void show_decoders(struct seq_file *m, const struct dmxcsa_decoders *v)
+{
+	char b[16];
+	bool first = true;
+	int i;
+
+	seq_puts(m, "\ndecoders\n");
+	for (i = 0; i < v->nfilter; i++) {
+		const struct dmxcsa_filter *f = &v->f[i];
+
+		if (!i)
+			label(m, "filters");
+		else
+			seq_puts(m, CONT);
+		snprintf(b, sizeof(b), "demux%d", f->node);
+		seq_printf(m, "%-6s  %04X  ", b, f->pid);
+		seq_printf(m, "%-9s %s", f->kind, f->running ? "running" : "stopped");
+		if (f->to >= 0)
+			seq_printf(m, "  -> demux%d", f->to);
+		seq_putc(m, '\n');
+	}
+	if (!v->nfilter) {
+		label(m, "filters");
+		seq_puts(m, "none\n");
+	}
+	if (v->fcc_devices) {
+		label(m, "fcc");
+		seq_printf(m, "%d devices\n", v->fcc_devices);
+		for (i = 0; i < v->nfcc; i++)
+			seq_printf(m, CONT "tuner %d pid %04X %s\n", v->fcc[i].fe, v->fcc[i].pid,
+				   v->fcc[i].state);
+	}
+	label(m, "in use");
+	for (i = 0; i < 32; i++)
+		if (v->in_use & (1U << i)) {
+			seq_printf(m, "%sdemux%d", first ? "" : " ", i);
+			first = false;
+		}
+	seq_puts(m, first ? "none" : " (by others)");
+	seq_puts(m, v->users_lost ? ", more files than followed\n" : "\n");
+	if (v->picture) {
+		label(m, "picture");
+		seq_puts(m, "ms per second, oldest first:");
+		for (i = 0; i < v->npic; i++)
+			seq_printf(m, " %d", v->pic[i]);
+		seq_putc(m, '\n');
+	}
+}
+
+static void show_readers(struct seq_file *m, const struct dmxcsa_reader *r, int n)
 {
 	char b[16];
 	int i;
@@ -823,7 +979,7 @@ void dmxcsa_show_readers(struct seq_file *m, const struct dmxcsa_reader *r, int 
 	}
 }
 
-void dmxcsa_show_slots(struct seq_file *m, const struct dmxcsa_slot *s, int n)
+static void show_slots(struct seq_file *m, const struct dmxcsa_slot *s, int n)
 {
 	char b[48], pb[MAX_PIDS * 5 + 1];
 	int i, j, pidw = 0, pktw = 0;
@@ -903,7 +1059,13 @@ static int show(struct seq_file *m, void *v)
 	show_cpufreq(m);
 	show_load(m);
 
-	be->body(m, n, p);
+	be->fill(p, n);
+	show_since(m, &p->since);
+	if (p->svc.npaths)
+		show_service(m, &p->svc);
+	show_decoders(m, &p->dec);
+	show_readers(m, p->rdr, p->nrdr);
+	show_slots(m, p->slot, p->nslot);
 	kfree(p);
 	return 0;
 }

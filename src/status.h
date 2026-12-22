@@ -145,21 +145,94 @@ struct dmxcsa_slot {
 	u64 done, in;
 };
 
-/* what the backend's part of /proc/dmxcsa fills in */
+/* a path of the service playing: its tap, its line */
+#define DMXCSA_TEXT	192
+
+struct dmxcsa_svc_path {
+	int node, to;				/* demux node, and the one it goes out on */
+	char tap[DMXCSA_TEXT];			/* its tap, after the "tap" label */
+	bool delayed, held, ahead;
+	size_t used_kb, size_kb, ahead_kb;
+	u64 dropped;
+};
+
+/* a decoder's service, transport stream and ca systems */
+struct dmxcsa_sid {
+	int dec;				/* -1: no decoder filter seen */
+	u16 sid;
+	u32 tsid, onid;
+	char ca[PMT_CAS * 10 + 1];
+};
+
+struct dmxcsa_delay {
+	int node, ms, last_late;
+	bool automatic;
+	u64 raises;
+};
+
+/* the service playing, since it started; no paths: none */
+struct dmxcsa_service {
+	char video[96];
+	int npaths;
+	struct dmxcsa_svc_path path[MAX_PATHS];
+	u64 age_ns, worker_ns, reader_ns;
+	int nsid;
+	struct dmxcsa_sid sid[MAX_PATHS * 8];
+	u64 scrambled, descrambled, nokey, pes_ok, pes_bad, cw[2], probes;
+	int table;				/* ecm mode; -1 waiting for it, -2 no slot */
+	bool bent;
+	u64 cw_sum, cw_halves;
+	int ndelay;
+	struct dmxcsa_delay delay[MAX_PATHS];
+	u64 tap_ovf, tap_cc, tap_split, tap_again;
+	size_t piece;
+	u32 read_pause_ms, read_slow_ms;
+	size_t read_waiting;
+	bool pace_shown;
+	char pace[2 * DMXCSA_TEXT];		/* its lines, after the "pace" label */
+	u64 reads, bytes, writes, werrs;
+	u32 out_pause_ms;
+};
+
+/* a decoder filter, and the node it moved to; -1 stays */
+struct dmxcsa_filter {
+	int node, to;
+	u16 pid;
+	bool running;
+	char kind[16];
+};
+
+#define DMXCSA_FCC	8
+#define DMXCSA_PICTURE	12
+
+struct dmxcsa_decoders {
+	int nfilter;
+	struct dmxcsa_filter f[MAX_DEC];
+	int fcc_devices, nfcc;			/* the fcc lines are for debug */
+	struct {
+		int fe, pid;
+		const char *state;
+	} fcc[DMXCSA_FCC];
+	u32 in_use;				/* demux nodes others have open */
+	bool users_lost;
+	bool picture;				/* the picture's ms per second, for debug */
+	int npic, pic[DMXCSA_PICTURE];
+};
+
+/* what a backend fills in for /proc/dmxcsa */
 struct dmxcsa_page {
 	struct dmxcsa_since since;
+	struct dmxcsa_service svc;
+	struct dmxcsa_decoders dec;
 	struct dmxcsa_reader rdr[MAX_RDR];
 	int nrdr;
 	struct dmxcsa_slot slot[MAX_SLOTS];
 	int nslot;
 };
 
-void dmxcsa_show_since(struct seq_file *m, const struct dmxcsa_since *s);
-void dmxcsa_show_readers(struct seq_file *m, const struct dmxcsa_reader *r, int n);
-void dmxcsa_show_slots(struct seq_file *m, const struct dmxcsa_slot *s, int n);
 
-/* what a backend runs, for /proc/dmxcsa: status.c writes the head - version,
- * state, last message, settings, clock, load - and the backend the rest */
+/* what a backend runs, for /proc/dmxcsa: status.c writes the page, from what
+ * these tell and the page the backend fills in */
 struct dmxcsa_backend {
 	/* the paths running; after "active" into b what each runs through */
 	int (*paths)(char *b, size_t size);
@@ -171,9 +244,9 @@ struct dmxcsa_backend {
 	unsigned int (*fixed_khz)(void);
 	/* the last second's worker and tap reader, tenths of a percent of all cores */
 	void (*load)(u32 *worker, u32 *reader);
-	/* the rest of the page, for as many paths as paths() found; p is
-	 * zeroed, for what the backend fills in */
-	void (*body)(struct seq_file *m, int paths, struct dmxcsa_page *p);
+	/* the rest of the page, for as many paths as paths() found; p comes
+	 * zeroed */
+	void (*fill)(struct dmxcsa_page *p, int paths);
 };
 
 void dmxcsa_proc_init(const struct dmxcsa_backend *b);
