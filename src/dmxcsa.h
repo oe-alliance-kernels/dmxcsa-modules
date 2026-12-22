@@ -489,6 +489,7 @@ static inline ssize_t playpump_write(struct file *f, const char *b, size_t n)
 
 /* the tap from a nexus recpump of our own, see nexus_tap.c */
 struct nxtap;
+struct dvb_device;
 #ifndef __sh__
 /* the api's functions the tap calls, see nexus_find.c */
 enum nx_fn {
@@ -499,7 +500,6 @@ enum nx_fn {
 struct module *nx_find(unsigned long *fn, bool tell);
 int nx_init(void);
 void nx_exit(void);
-struct dvb_device;
 void nx_demux(struct dvb_device *d);
 bool nx_usable(void);
 bool nx_sound_short(void);
