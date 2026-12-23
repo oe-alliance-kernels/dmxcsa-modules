@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.2.0-next3
+
+A test version, for a few receivers only. 2.1.0 stays the latest release.
+Once installed it is listed as 2.2.0~next3.
+
+- New: the Coolstream with Neutrino descrambles CSA-ALT: picture,
+  recordings, timeshift, streams and picture in picture (still in
+  progress), all sound tracks included. Needs a current OSCam
+  2.26.12-12092+.
+- Edision receivers: channels with CSA-ALT stayed without picture; the
+  module did not find the demux devices.
+- Neutrino: the module no longer takes a demux that belongs to a tuner.
+  An E4HD Ultra with three tuners lost the third one with "channel not
+  available" or a black picture.
+- Neutrino: recordings showed up as picture in picture in
+  `/sys/module/dmxcsa/outputs`.
+- GTX Combo: the monitor plugin showed the main picture twice, as its
+  own picture in picture. The load figures also count what the main
+  picture's reader descrambles in its own reads: until now the share
+  of the whole box shown by the load line, the since-load and the
+  current service was too low, because the main picture is descrambled
+  in that reader's thread.
+- The notice of a wrong CW no longer shows over the main picture when
+  the CW belongs to a recording or a picture in picture of another
+  channel.
+- `/proc/dmxcsa` names what each reader is: main picture, picture in
+  picture, sound, or recording, timeshift or stream.
+- Internal: the module is rebuilt so it can carry a backend for each
+  kind of receiver driver — one for Linux DVB, one for the Coolstream
+  HD2, more to follow. Everything they have in common sits in one
+  place, what is driver-specific in a backend of its own. What the
+  module shows and how it is set up stay the same.
+
 ## 2.2.0-next2
 
 A test version, for a few receivers only. 2.1.0 stays the latest release.
