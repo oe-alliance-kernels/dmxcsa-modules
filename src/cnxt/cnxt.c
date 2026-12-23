@@ -9,7 +9,7 @@
  * channel (a zap) the buffer goes back before the driver acts on it.
  *
  * /proc/dmxcsa, the parameters and the files under /sys/module/dmxcsa are
- * those of the other boxes (main.c), so one reading of them fits all; what
+ * those of the other boxes (dvb.c), so one reading of them fits all; what
  * has no counterpart here is still there, in the same place and form.
  * Control words are never printed.
  */
@@ -259,7 +259,7 @@ static atomic_t cw_gone = ATOMIC_INIT(0);
 
 /*
  * The one descrambler: the live service on tap_unit. Its words are kept as
- * main.c keeps them, for the engine and the delay line the other boxes use as
+ * dvb.c keeps them, for the engine and the delay line the other boxes use as
  * well; the hardware has everything that is not csa-alt.
  */
 #define SLOT	0
@@ -283,7 +283,7 @@ static void slot_reset(void)
 
 	s->used = true;
 	s->epoch++;
-	/* plain csa until the softcam names it csa-alt, as main.c's slot */
+	/* plain csa until the softcam names it csa-alt, as dvb.c's slot */
 	s->algo = ALGO_CSA;
 	s->node = tap_unit;
 	s->index = 0;
@@ -301,7 +301,7 @@ static bool rec_more;		/* a recording is behind: the cycle comes again at once *
 static u32 pmt_gen;		/* counts the changes of the pmts read */
 
 /* the pids the slot descrambles: the video, the sound once it is ours, and
- * the rest of the service's pids its pmt names, for the readers - main.c's
+ * the rest of the service's pids its pmt names, for the readers - dvb.c's
  * slot has the ones the softcam names */
 static void slot_pids(void)
 {
@@ -419,7 +419,7 @@ static long wrap_set_key(void *priv, unsigned long arg)
 	/* a csa-alt word: given it, the hardware runs plain csa over the
 	 * service's packets and wrecks them for every reader before we see
 	 * them, so it is told nothing - the readers' path descrambles what
-	 * they read, as main.c does for a slot kept from the hardware */
+	 * they read, as dvb.c does for a slot kept from the hardware */
 	if (alt) {
 		st_key_kept++;
 		ret = 0;
@@ -500,13 +500,13 @@ static void fifo_put(const u8 *pkt)
  * The playback delay by the rules of delay.c, for the one node here: what
  * comes from the tap waits on the line until it is due, a period whose word
  * has not come yet waits for it, and a late word raises an automatic delay.
- * What main.c does around its own clock and pace has no counterpart here, the
+ * What dvb.c does around its own clock and pace has no counterpart here, the
  * decoder keeps the live clock.
  */
 #define OUT_PKTS		1024	/* taken off the line at once */
 
 static struct delay_node nd;
-/* the service came back: it keeps the delay it learned, as main.c's path does */
+/* the service came back: it keeps the delay it learned, as dvb.c's path does */
 static bool svc_same;
 static struct line line;		/* waiting for its time */
 static bool line_on;
@@ -1086,7 +1086,7 @@ static bool dma_fail;
  * The live picture stopping is not always a zap: a pause (timeshift) or a
  * playback stops it too, and the service and its words go on. So the slot
  * is kept until the next picture shows which: the same service keeps it,
- * as main.c's slot stays with its ca index; another service, or a csa-alt
+ * as dvb.c's slot stays with its ca index; another service, or a csa-alt
  * word coming first, starts it afresh.
  */
 static u16 kept_vpid, kept_sid;
@@ -1425,7 +1425,7 @@ struct crdr {
 	struct delay_way p;
 	u64 reads, bytes;
 	int unit;			/* the demux unit it reads, -1 = not known */
-	u64 start_ns;			/* when it came up, as main.c's path */
+	u64 start_ns;			/* when it came up, as dvb.c's path */
 	bool inplace;			/* a recording: descrambled in its buffer */
 	bool cached;			/* its buffer is in the cached kernel map */
 	u32 done;			/* in place: descrambled up to here (kernel) */
@@ -2069,7 +2069,7 @@ static void be_shadows(int s[MAX_PATHS][2])
 /* ------------------------------------------------- tables others read */
 
 /*
- * What Neutrino and the softcam read anyway, as main.c has it from read():
+ * What Neutrino and the softcam read anyway, as dvb.c has it from read():
  * the pmt names a service's pids and ca systems, the pat the transport
  * stream, the sdt and the eit of the stream itself also its network. The
  * softcam reads the ecms of the one ca system it descrambles with, so of a
@@ -3401,7 +3401,7 @@ static void decoders_fill(struct dmxcsa_decoders *v)
 }
 
 /* the lines of the outputs file, for status.c: the main picture, then each
- * reader; the ca systems apart by "/", as main.c has them */
+ * reader; the ca systems apart by "/", as dvb.c has them */
 static int be_outputs(struct dmxcsa_outline *out, int max)
 {
 	struct dmxcsa_outline *o = out;
@@ -3526,7 +3526,7 @@ static void since_fill(struct dmxcsa_since *s, const struct totals *t)
 }
 
 /*
- * The readers, as main.c's. Neutrino has no picture in picture on this box
+ * The readers, as dvb.c's. Neutrino has no picture in picture on this box
  * and no sound tap of its own: a reader is a recording, timeshift or stream,
  * its service the live one. Under the lock.
  */

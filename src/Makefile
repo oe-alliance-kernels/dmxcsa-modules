@@ -52,7 +52,7 @@ else ifneq ($(CONFIG_BRCMSTB)$(CONFIG_ARCH_BRCMSTB)$(CONFIG_BMIPS_GENERIC),)
   family-rebind := 23
   family-relink := 0
 else ifneq ($(CONFIG_ARCH_KRONOS),)
-  # Coolstream HD2 (cnxt.c): the tap takes what neutrino's own recordings take
+  # Coolstream HD2 (cnxt/cnxt.c): the tap takes what neutrino's own recordings take
   family-tap-kb := 3008
 endif
 
@@ -65,12 +65,12 @@ pace-et5x00 := 0
 pace-et6x00 := 0
 pace-et9x00 := 0
 # their playback pump loses count where a write meets its scheduler, and then
-# stands still for good: it is fed with both locks held, see playpump.c
+# stands still for good: it is fed with both locks held, see dvb/playpump.c
 playpump-lock-et5x00 := 1
 playpump-lock-et6x00 := 1
 playpump-lock-et9x00 := 1
 # the tap is a recpump of our own, looked for in the older Nexus within their
-# driver, see nexus_find.c; the other families need no entry
+# driver, see dvb/nexus_find.c; the other families need no entry
 recpump-et5x00 := 1
 recpump-et6x00 := 1
 recpump-et9x00 := 1
@@ -120,7 +120,7 @@ ifeq ($(call per-box,tap-rec),1)
 endif
 ifeq ($(call per-box,playpump-lock),1)
   ccflags-y += -DDMXCSA_PLAYPUMP_LOCK
-  playpump-objs := playpump.o
+  playpump-objs := dvb/playpump.o
 endif
 ifeq ($(call per-box,recpump),1)
   ccflags-y += -DDMXCSA_RECPUMP
@@ -128,7 +128,7 @@ endif
 ifeq ($(call per-box,shadow),last)
   ccflags-y += -DDMXCSA_SHADOW_LAST
 endif
-# decoders that take large writes, see FEED_MIN in main.c
+# decoders that take large writes, see FEED_MIN in dvb/dvb.c
 ifneq ($(family-feed-big),)
   ccflags-y += -DDMXCSA_FEED_BIG
 endif
@@ -175,13 +175,13 @@ else
 endif
 
 # Coolstream HD2 (kronos) has no Linux DVB demux: the cnxt driver is driven
-# directly, see cnxt.c, which takes the place of main.c; the engine and the
-# delay line are the same
+# directly, see cnxt/cnxt.c, which takes the place of dvb/dvb.c; the engine
+# and the delay line are the same, and status.c writes what both show
 ifneq ($(CONFIG_ARCH_KRONOS),)
   dmxcsa-cnxt := y
-  dmxcsa-objs := cnxt.o engine.o line.o delay.o words.o status.o params.o
+  dmxcsa-objs := cnxt/cnxt.o engine.o line.o delay.o words.o status.o params.o
 else
-  dmxcsa-objs := main.o engine.o line.o delay.o words.o status.o params.o
+  dmxcsa-objs := dvb/dvb.o engine.o line.o delay.o words.o status.o params.o
 endif
 dmxcsa-objs += csa_neon.o \
 	libdvbcsa/src/dvbcsa_block.o \
@@ -196,9 +196,9 @@ else
 	libdvbcsa/src/$(TRANSPOSE_STREAM)
 endif
 ifeq ($(ARCH),sh)
-  dmxcsa-objs += stm_pti.o
+  dmxcsa-objs += dvb/stm_pti.o
 else ifeq ($(dmxcsa-cnxt),)
-  dmxcsa-objs += nexus_tap.o nexus_find.o $(playpump-objs)
+  dmxcsa-objs += dvb/nexus_tap.o dvb/nexus_find.o $(playpump-objs)
 endif
 
 ccflags-y += -I$(src) -I$(src)/libdvbcsa/src \

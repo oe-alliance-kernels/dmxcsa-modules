@@ -48,8 +48,18 @@ descrambler does. Look there first.
 
 ```
 src/            the module
-  main.c          ca and demux hooks, slots, tap, shadow, decoder hand-over
-                  and the playback paths
+  dvb/            the backend for Linux DVB demux and ca devices
+    dvb.c           ca and demux hooks, slots, tap, shadow, decoder hand-over
+                    and the playback paths
+    nexus_tap.c     the Broadcom recpump as the tap, nexus_find.c finds it
+                    where the driver hashes its names
+    playpump.c      the et playback pump fed under both its locks
+    stm_pti.c       the transport processor of the SH4 boxes
+  cnxt/           the backend for the Coolstream HD2's cnxt driver
+    cnxt.c          the same as dvb/dvb.c, on the driver's own calls
+  status.c        /proc/dmxcsa and the files in /sys/module/dmxcsa, written
+                  from what a backend fills in (status.h)
+  params.c        the parameters every backend has
   engine.c        the descrambler of one slot on one path
   line.c          the playback delay line
   delay.c         the rules of the delay: where it starts, how a late word
@@ -299,7 +309,7 @@ byte-identical to upstream and can be refreshed without carrying a patch.
   204 ms after instead of 725 ms. There the pace does not run. The gfutures
   drivers (e4hd, hd51 and their kin) build Nexus in with every name hashed
   and export none of it: there the recpump's functions are found by their
-  shape (`src/nexus_find.c`), against the same Nexus of the vuuno4k that
+  shape (`src/dvb/nexus_find.c`), against the same Nexus of the vuuno4k that
   names them, and the parser band is again the demux node's number. On an
   E4HD Ultra the tap came in blocks of 188 KB up to 331 ms apart before, now
   evenly with at most 11 KB waiting. The Xtrend et5x00, et6x00 and et9x00
@@ -308,7 +318,7 @@ byte-identical to upstream and can be refreshed without carrying a patch.
   found, the driver hands the tap over in blocks as before, and the pace
   spreads them out.
 - **The playback pump of the et5x00, et6x00 and et9x00 is fed under both its
-  locks** (`src/playpump.c`, `playpump-lock-<box>` in `src/Makefile`). Their
+  locks** (`src/dvb/playpump.c`, `playpump-lock-<box>` in `src/Makefile`). Their
   driver writes to the pump under one lock, while its scheduler counts off what
   has been played under another. Where the two met, the pump lost count, took
   itself for full some minutes later and the picture stood still for good.

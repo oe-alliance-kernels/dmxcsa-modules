@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * What main.c, engine.c and line.c share.
+ * What the backends (dvb/, cnxt/), engine.c, line.c and status.c share.
  */
 #ifndef DMXCSA_H
 #define DMXCSA_H
