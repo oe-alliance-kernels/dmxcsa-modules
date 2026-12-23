@@ -1200,3 +1200,78 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 }
 
 struct module_attribute dmxcsa_outputs_attr = __ATTR(outputs, 0444, outputs_show, NULL);
+
+/* -------------------------------------- /sys/module/dmxcsa/active, shadows */
+
+/*
+ * active: the demux nodes that carry a csa-alt service, one number each, for
+ * whoever wants to show that we are at work. shadows: for each node whose
+ * decoder runs on a shadow, "<node>:<shadow>", so that readers of the clear
+ * stream find it - only the path's own decoder, further decoders' shadows are
+ * not listed. A change of either wakes those waiting on the file.
+ */
+static u32 active_told;
+static int shadows_told[MAX_PATHS][2] = { [0 ... MAX_PATHS - 1] = { -1, -1 } };
+
+static u32 active_now(void)
+{
+	const struct dmxcsa_backend *b = READ_ONCE(be);
+
+	return b && enabled ? b->active() : 0;
+}
+
+static void shadows_now(int s[MAX_PATHS][2])
+{
+	const struct dmxcsa_backend *b = READ_ONCE(be);
+
+	memset(s, 0xff, sizeof(int) * MAX_PATHS * 2);
+	if (b)
+		b->shadows(s);
+}
+
+static ssize_t active_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNER *k,
+			   char *buf)
+{
+	u32 m = active_now();
+	int i, n = 0;
+
+	for (i = 0; i < 32; i++)
+		if (m & (1u << i))
+			n += scnprintf(buf + n, PAGE_SIZE - n, "%s%d", n ? " " : "", i);
+	n += scnprintf(buf + n, PAGE_SIZE - n, "\n");
+	return n;
+}
+
+static ssize_t shadows_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNER *k,
+			    char *buf)
+{
+	int s[MAX_PATHS][2];
+	int i, n = 0;
+
+	shadows_now(s);
+	for (i = 0; i < MAX_PATHS; i++)
+		if (s[i][0] >= 0 && s[i][1] >= 0)
+			n += scnprintf(buf + n, PAGE_SIZE - n, "%s%d:%d", n ? " " : "",
+				       s[i][0], s[i][1]);
+	n += scnprintf(buf + n, PAGE_SIZE - n, "\n");
+	return n;
+}
+
+struct module_attribute dmxcsa_active_attr = __ATTR(active, 0444, active_show, NULL);
+struct module_attribute dmxcsa_shadows_attr = __ATTR(shadows, 0444, shadows_show, NULL);
+
+void dmxcsa_paths_tell(void)
+{
+	u32 m = active_now();
+	int s[MAX_PATHS][2];
+
+	if (m != active_told) {
+		active_told = m;
+		sysfs_notify(&THIS_MODULE->mkobj.kobj, NULL, "active");
+	}
+	shadows_now(s);
+	if (memcmp(s, shadows_told, sizeof(s))) {
+		memcpy(shadows_told, s, sizeof(s));
+		sysfs_notify(&THIS_MODULE->mkobj.kobj, NULL, "shadows");
+	}
+}

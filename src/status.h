@@ -254,7 +254,7 @@ struct dmxcsa_outline {
 
 #define DMXCSA_OUTLINES	(MAX_PATHS + MAX_RDR)
 
-extern struct module_attribute dmxcsa_outputs_attr;
+extern struct module_attribute dmxcsa_outputs_attr, dmxcsa_active_attr, dmxcsa_shadows_attr;
 
 /* what a backend runs, for /proc/dmxcsa: status.c writes the page, from what
  * these tell and the page the backend fills in */
@@ -274,9 +274,16 @@ struct dmxcsa_backend {
 	void (*fill)(struct dmxcsa_page *p, int paths);
 	/* the lines of /sys/module/dmxcsa/outputs, at most max; they come zeroed */
 	int (*outputs)(struct dmxcsa_outline *l, int max);
+	/* bits: the demux nodes that carry a csa-alt service of ours */
+	u32 (*active)(void);
+	/* each node whose decoder runs on a shadow and that shadow; -1 = none */
+	void (*shadows)(int s[MAX_PATHS][2]);
 };
 
 void dmxcsa_proc_init(const struct dmxcsa_backend *b);
 void dmxcsa_proc_exit(void);
+/* wakes those waiting on active and shadows if they changed; from the
+ * worker, with no lock held */
+void dmxcsa_paths_tell(void);
 
 #endif

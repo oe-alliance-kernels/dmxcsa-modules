@@ -4575,21 +4575,13 @@ static struct dpath *path_spare(void)
 	return NULL;
 }
 
-/*
- * /sys/module/dmxcsa/active: the demux nodes that carry a csa-alt service, one
- * number each, for whoever wants to show that we are at work. A change wakes
- * those waiting on the file.
- */
-static u32 active_told;
-
-static u32 active_nodes(void)
+/* the demux nodes that carry a csa-alt service, for status.c */
+static u32 be_active(void)
 {
 	unsigned long flags;
 	u32 m = 0;
 	int i;
 
-	if (!enabled)
-		return 0;
 	spin_lock_irqsave(&slotlock, flags);
 	for (i = 0; i < MAX_SLOTS; i++)
 		if (slots[i].used && slots[i].npid && ours(&slots[i]) &&
@@ -4599,41 +4591,8 @@ static u32 active_nodes(void)
 	return m;
 }
 
-static ssize_t active_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNER *k,
-			   char *buf)
-{
-	u32 m = active_nodes();
-	int i, n = 0;
-
-	for (i = 0; i < 32; i++)
-		if (m & (1u << i))
-			n += scnprintf(buf + n, PAGE_SIZE - n, "%s%d", n ? " " : "", i);
-	n += scnprintf(buf + n, PAGE_SIZE - n, "\n");
-	return n;
-}
-
-static struct module_attribute active_attr = __ATTR_RO(active);
-
-/* from the worker, with no lock held */
-static void active_tell(void)
-{
-	u32 m = active_nodes();
-
-	if (m == active_told)
-		return;
-	active_told = m;
-	sysfs_notify(&THIS_MODULE->mkobj.kobj, NULL, "active");
-}
-
-/*
- * /sys/module/dmxcsa/shadows: for each node whose decoder runs on a shadow,
- * "<node>:<shadow>", so that readers of the clear stream find it. Only the
- * path's own decoder; further decoders' shadows are not listed. A change
- * wakes those waiting on the file.
- */
-static int shadows_told[MAX_PATHS][2];
-
-static void shadows_now(int s[MAX_PATHS][2])
+/* each path's node and the shadow its decoder runs on, for status.c */
+static void be_shadows(int s[MAX_PATHS][2])
 {
 	int i;
 
@@ -4643,35 +4602,6 @@ static void shadows_now(int s[MAX_PATHS][2])
 		if (s[i][1] < 0)
 			s[i][0] = -1;
 	}
-}
-
-static ssize_t shadows_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNER *k,
-			    char *buf)
-{
-	int s[MAX_PATHS][2];
-	int i, n = 0;
-
-	shadows_now(s);
-	for (i = 0; i < MAX_PATHS; i++)
-		if (s[i][0] >= 0)
-			n += scnprintf(buf + n, PAGE_SIZE - n, "%s%d:%d", n ? " " : "",
-				       s[i][0], s[i][1]);
-	n += scnprintf(buf + n, PAGE_SIZE - n, "\n");
-	return n;
-}
-
-static struct module_attribute shadows_attr = __ATTR_RO(shadows);
-
-/* from the worker, with no lock held */
-static void shadows_tell(void)
-{
-	int s[MAX_PATHS][2];
-
-	shadows_now(s);
-	if (!memcmp(s, shadows_told, sizeof(s)))
-		return;
-	memcpy(shadows_told, s, sizeof(s));
-	sysfs_notify(&THIS_MODULE->mkobj.kobj, NULL, "shadows");
 }
 
 /* ------------------------------------------------------ word history */
@@ -6060,8 +5990,7 @@ unlock:
 		mutex_unlock(&lock);
 		tap_look_into(dp);
 		if (!dp->idx) {
-			active_tell();
-			shadows_tell();
+			dmxcsa_paths_tell();
 			dmxcsa_notes_tell();
 			event_tell();
 			hold_tell();
@@ -9759,6 +9688,8 @@ static const struct dmxcsa_backend be = {
 	.load = be_load,
 	.fill = be_fill,
 	.outputs = be_outputs,
+	.active = be_active,
+	.shadows = be_shadows,
 };
 
 /* ------------------------------------------------------------- setup */
@@ -10136,10 +10067,9 @@ static int __init dmxcsa_init(void)
 	stm_pti_init();
 	nx_init();
 	dmxcsa_proc_init(&be);
-	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &active_attr.attr))
+	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_active_attr.attr))
 		pr_warn("dmxcsa: /sys/module/dmxcsa/active is missing\n");
-	memset(shadows_told, 0xff, sizeof(shadows_told));
-	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &shadows_attr.attr))
+	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_shadows_attr.attr))
 		pr_warn("dmxcsa: /sys/module/dmxcsa/shadows is missing\n");
 	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_latecw_attr.attr))
 		pr_warn("dmxcsa: /sys/module/dmxcsa/latecw is missing\n");
@@ -10170,12 +10100,12 @@ static int __init dmxcsa_init(void)
 				kthread_stop(worker[i]);
 				worker[i] = NULL;
 			}
-		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &shadows_attr.attr);
+		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_shadows_attr.attr);
 		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_latecw_attr.attr);
 		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_badcw_attr.attr);
 		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_drops_attr.attr);
 		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_outputs_attr.attr);
-		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &active_attr.attr);
+		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_active_attr.attr);
 		dmxcsa_proc_exit();
 		unhook_fcc();
 		unhook_av_nodes();
@@ -10255,12 +10185,12 @@ static void __exit dmxcsa_exit(void)
 	if (own_task)
 		kthread_stop(own_task);
 	nx_exit();
-	sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &shadows_attr.attr);
+	sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_shadows_attr.attr);
 	sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_latecw_attr.attr);
 	sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_badcw_attr.attr);
 	sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_drops_attr.attr);
 	dmxcsa_status_exit();
-	sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &active_attr.attr);
+	sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_active_attr.attr);
 	dmxcsa_proc_exit();
 
 	for (i = 0; i < MAX_RDR; i++) {

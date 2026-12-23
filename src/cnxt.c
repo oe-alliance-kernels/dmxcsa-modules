@@ -2584,40 +2584,18 @@ fed:
 
 /* ------------------------------------------------- sysfs: active, shadows */
 
-static bool active_told, shadows_told;
-
-static ssize_t active_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNER *k,
-			   char *buf)
+/* the tap's unit while it carries the service, for status.c */
+static u32 be_active(void)
 {
-	if (enabled && active_now())
-		return scnprintf(buf, PAGE_SIZE, "%d\n", tap_unit);
-	return scnprintf(buf, PAGE_SIZE, "\n");
+	return active_now() ? 1u << tap_unit : 0;
 }
 
-static struct module_attribute active_attr = __ATTR_RO(active);
-
-static ssize_t shadows_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNER *k,
-			    char *buf)
+/* the decoder runs on the dma unit once it is ours, for status.c */
+static void be_shadows(int s[MAX_PATHS][2])
 {
-	if (READ_ONCE(swapped))
-		return scnprintf(buf, PAGE_SIZE, "%d:%d\n", tap_unit, DMA_UNIT);
-	return scnprintf(buf, PAGE_SIZE, "\n");
-}
-
-static struct module_attribute shadows_attr = __ATTR_RO(shadows);
-
-/* from the worker, with no lock held */
-static void active_tell(void)
-{
-	bool a = enabled && active_now(), s = READ_ONCE(swapped);
-
-	if (a != active_told) {
-		active_told = a;
-		sysfs_notify(&THIS_MODULE->mkobj.kobj, NULL, "active");
-	}
-	if (s != shadows_told) {
-		shadows_told = s;
-		sysfs_notify(&THIS_MODULE->mkobj.kobj, NULL, "shadows");
+	if (READ_ONCE(swapped)) {
+		s[0][0] = tap_unit;
+		s[0][1] = DMA_UNIT;
 	}
 }
 
@@ -3198,7 +3176,7 @@ static int path_video(char *b, size_t n, unsigned int *fps)
 
 
 static struct module_attribute *attrs[] = {
-	&active_attr, &shadows_attr, &dmxcsa_latecw_attr, &dmxcsa_badcw_attr, &dmxcsa_drops_attr, &dmxcsa_outputs_attr,
+	&dmxcsa_active_attr, &dmxcsa_shadows_attr, &dmxcsa_latecw_attr, &dmxcsa_badcw_attr, &dmxcsa_drops_attr, &dmxcsa_outputs_attr,
 };
 
 /* -------------------------------------------------------------- worker */
@@ -3256,7 +3234,7 @@ static void worker(struct work_struct *ws)
 	rec_more = false;
 	own = NULL;
 	mutex_unlock(&lk);
-	active_tell();
+	dmxcsa_paths_tell();
 	dmxcsa_notes_tell();
 	event_tell();
 	schedule_delayed_work(&work, more ? 0 : max(1, HZ / 100));
@@ -4295,6 +4273,8 @@ static const struct dmxcsa_backend be = {
 	.load = be_load,
 	.fill = be_fill,
 	.outputs = be_outputs,
+	.active = be_active,
+	.shadows = be_shadows,
 };
 
 /* ------------------------------------------------------- load and unload */
