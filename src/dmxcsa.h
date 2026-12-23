@@ -53,6 +53,37 @@ static inline struct inode *file_inode(const struct file *f)
 	return f->f_path.dentry->d_inode;
 }
 #endif
+/*
+ * Before 2.6.36 a parameter with its own set and get takes the two functions
+ * straight, with a kernel_param that is not const.
+ */
+#include <linux/moduleparam.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 36)
+struct kernel_param_ops {
+	int (*set)(const char *val, const struct kernel_param *kp);
+	int (*get)(char *buf, const struct kernel_param *kp);
+};
+
+#define module_param_cb(name, ops, arg, perm)				\
+	static int name##_set_old(const char *val, struct kernel_param *kp)	\
+	{								\
+		return (ops)->set(val, kp);				\
+	}								\
+	static int name##_get_old(char *buf, struct kernel_param *kp)	\
+	{								\
+		return (ops)->get(buf, kp);				\
+	}								\
+	module_param_call(name, name##_set_old, name##_get_old, arg, perm)
+
+static inline int param_get_int_const(char *buf, const struct kernel_param *kp)
+{
+	return param_get_int(buf, (struct kernel_param *)kp);
+}
+#define PARAM_GET_INT		param_get_int_const
+#else
+#define PARAM_GET_INT		param_get_int
+#endif
+
 /* and what 2.6.32 (the SH4 boxes) does not have either */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 39)
 #include <linux/kernel.h>
@@ -294,6 +325,17 @@ extern spinlock_t slotlock;		/* the ca hook runs in another context */
  * one ca node further on, see learn_ca_off().
  */
 extern int ca_off;
+
+static inline u64 now_ns(void)
+{
+	return ktime_get_ns();
+}
+
+/* when the part up to n of len bytes had arrived */
+static inline u64 part_ns(u64 from, u64 to, size_t n, size_t len)
+{
+	return to > from && len ? from + div_u64((to - from) * n, len) : from;
+}
 
 static inline int slot_dmx(const struct slot *s)
 {

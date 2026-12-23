@@ -54,6 +54,8 @@ src/            the module
   line.c          the playback delay line
   delay.c         the rules of the delay: where it starts, how a late word
                   raises it, how a path waits for a word that is late
+  words.c         the control words: taking a new one in, the checksum
+                  count, test_cw
   csa_kernel.c    stands in for libdvbcsa's dvbcsa_bs_algo.c (see below)
   csa_neon.c      runs the bitslice under kernel_neon_begin() on arm
   csa_dual.c      32-bit arm: NEON or the 32-bit word, picked at load

@@ -13,11 +13,13 @@
 #include <linux/string.h>
 #include <linux/vmalloc.h>
 #include <linux/math64.h>
+#include <linux/uaccess.h>
 
 #include "dmxcsa.h"
 #include "status.h"
 #include "params.h"
 #include "delay.h"
+#include "words.h"
 
 u64 delay_waits[2];
 int delay_wait_ms[2];
@@ -42,11 +44,23 @@ void delay_begin(struct delay_node *d)
  * user set is where it starts: it stood still at a late word, the picture
  * broke at every one again.
  */
-int delay_late(struct delay_node *d, int node, int late, int parity, const u8 *cw,
-	       void (*note)(int node, int parity, const u8 *cw, int late, int from, int to,
-			    int result))
+/* what came of a late word, for /sys/module/dmxcsa/latecw */
+static void note(int node, int parity, const u8 *cw, int late, int from, int to, int result)
+{
+	struct dmxcsa_who w;
+	int kb, size_kb;
+
+	dmxcsa_who(&w, node);
+	dmxcsa_line_fill(node, &kb, &size_kb);
+	dmxcsa_note_late(&w, cw, late, from, to, result, kb, size_kb);
+}
+
+int delay_late(struct delay_node *d, int node, int late, int parity, const u8 *cw)
 {
 	int was = d->ms, want;
+
+	/* a held word came late: the test has done its work */
+	test_cw_late(node);
 
 	/* the raise is taken at once, so another path that finds the same
 	 * word late afterwards is covered already: one late word, one raise */
@@ -112,11 +126,6 @@ int delay_late(struct delay_node *d, int node, int late, int parity, const u8 *c
  * Those take their own pid only, what goes into a file or over the network has
  * the pat or several pids.
  */
-
-static u64 now_ns(void)
-{
-	return ktime_get_ns();
-}
 
 static void wait_over(struct delay_way *v, const char *why)
 {
@@ -223,13 +232,37 @@ static bool wait_came(struct delay_way *v, u64 due)
  * what may not go out is kept back there first and then waited for. plays:
  * the decoder or userspace plays it right away, see above.
  */
-size_t wait_gate(struct delay_way *v, const u8 *data, size_t len, u64 arrived_ns, bool kept,
-		 bool plays)
+/* what the way carries is played right away, by the decoder or by userspace */
+static bool way_plays(struct delay_way *v, const u8 *data, size_t len)
+{
+	u16 first = 0;
+	size_t i;
+
+	if (v->decoder)
+		return true;
+	for (i = 0; !v->w->file && i + TS_LEN <= len; i += TS_LEN) {
+		u16 pid = ((data[i + 1] & 0x1f) << 8) | data[i + 2];
+
+		if (data[i] != 0x47)
+			continue;
+		if (!pid)
+			v->w->file = true;
+		/* two scrambled pids with a payload */
+		if (!(data[i + 3] & 0x80) || !(data[i + 3] & 0x10))
+			continue;
+		if (first && pid != first)
+			v->w->file = true;
+		first = pid;
+	}
+	return !v->w->file;
+}
+
+size_t wait_gate(struct delay_way *v, const u8 *data, size_t len, u64 arrived_ns, bool kept)
 {
 	u64 due = arrived_ns + (u64)v->d->ms * NSEC_PER_MSEC;
 	struct dmxcsa_wait *w = v->w;
 	int i, who = -1, ahead = LOOK_AHEAD_MS;
-	bool stray = false;
+	bool stray = false, plays = way_plays(v, data, len);
 	size_t ok = len, n;
 
 	/* with the delay switched off a late word costs its period */
@@ -294,12 +327,12 @@ size_t wait_gate(struct delay_way *v, const u8 *data, size_t len, u64 arrived_ns
 
 /* the rest of what was taken off the line, from ok on, is kept back; false
  * without the memory for it */
-bool wait_keep(struct delay_way *v, const u8 *data, size_t ok, size_t len, size_t size)
+bool wait_keep(struct delay_way *v, const u8 *data, size_t ok, size_t len)
 {
 	struct dmxcsa_wait *w = v->w;
 
 	if (!w->buf)
-		w->buf = vmalloc(size);
+		w->buf = vmalloc(v->keep);
 	if (!w->buf)
 		return false;
 	memcpy(w->buf, data + ok, len - ok);
@@ -308,4 +341,191 @@ bool wait_keep(struct delay_way *v, const u8 *data, size_t ok, size_t len, size_
 	w->end_ns = v->line->out_end_ns;
 	WRITE_ONCE(w->len, len - ok);
 	return true;
+}
+
+/* ---------------------------------------------------- the decoder's feed */
+
+void feed_begin(struct delay_feed *f)
+{
+	f->prebuffer_set = f->prebuffer_ms = clamp(READ_ONCE(prebuffer), 0, PREBUFFER_MAX_MS);
+	f->prebuffer_again = false;
+}
+
+void feed_raised(struct delay_feed *f)
+{
+	if (f->prebuffer_set)
+		f->prebuffer_again = true;
+}
+
+bool feed_again(struct delay_way *v)
+{
+	struct delay_feed *f = v->feed;
+
+	if (!f->prebuffer_again)
+		return false;
+	f->prebuffer_again = false;
+	f->prebuffer_ms = f->prebuffer_set;
+	if (debug)
+		say("demux%d: prebuffer of %d ms laid in again with the raise", v->node,
+		    f->prebuffer_set);
+	return true;
+}
+
+static bool feed_paced(struct delay_way *v)
+{
+	return v->ops->paced && v->ops->paced(v);
+}
+
+/* how far ahead of its time, 0 = not. Not while a pace runs: it spreads its
+ * writes out in small pieces anyway, and the rest of a block kept back for the
+ * least would come out as a late block of its own. */
+static int feed_early(struct delay_way *v)
+{
+	struct delay_feed *f = v->feed;
+	int i, ms = min(v->d->ms, AUTO_START_MS);
+	bool open = false;
+
+	if (!f->steady || feed_paced(v) || f->prebuffer_ms || v->w->on || ms <= EARLY_LAST_MS)
+		return 0;
+	for (i = 0; i < v->engines; i++) {
+		if (!v->eng[i] || !slots[i].used || slots[i].algo != ALGO_CSA_ALT ||
+		    (v->ops->usable && !v->ops->usable(v, i)))
+			continue;
+		if (!engine_open(v->eng[i]))
+			return 0;
+		open = true;
+	}
+	return open ? ms : 0;
+}
+
+size_t feed_take(struct delay_way *v, u8 *buf)
+{
+	struct delay_feed *f = v->feed;
+	struct dmxcsa_wait *w = v->w;
+	bool paced = feed_paced(v);
+	int early = feed_early(v), ms = v->d->ms, wait_ms = 0;
+	size_t m, ok, least = 1;
+
+	if (w->len) {
+		bool due = now_ns() - w->ns >= (u64)ms * NSEC_PER_MSEC;
+
+		if (!due && !early)
+			return 0;
+		m = wait_gate(v, w->buf + w->off, w->len, w->ns, due);
+		if (m) {
+			memcpy(buf, w->buf + w->off, m);
+			f->took_ns = w->ns;
+			f->took_end_ns = part_ns(w->ns, w->end_ns, m, w->len);
+			if (f->steady)
+				w->ns = f->took_end_ns;
+			w->off += m;
+			WRITE_ONCE(w->len, w->len - m);
+			return m;
+		}
+		/* still held, unless it was left out */
+		if (w->len)
+			return 0;
+		ms = v->d->ms;
+		early = feed_early(v);
+	}
+	/* the prebuffer: nothing goes before the first packets are that much
+	 * older than the delay, then all that is due; behind a pace it is the
+	 * pace's to hold */
+	if (f->prebuffer_ms && !paced && line_ready(v->line, now_ns(), ms + f->prebuffer_ms, 1, 0))
+		f->prebuffer_ms = 0;
+	if (f->prebuffer_ms && !paced)
+		return 0;
+	if (!paced && v->ops->least)
+		least = v->ops->least(v, &wait_ms);
+	if (early ? !line_ready(v->line, now_ns(), ms - early, EARLY_BATCH, early - EARLY_LAST_MS) :
+		    !line_ready(v->line, now_ns(), ms, least, wait_ms))
+		return 0;
+	m = line_take(v->line, buf, early ? EARLY_BATCH : v->keep, now_ns(), ms - early);
+	f->took_ns = v->line->out_ns;
+	f->took_end_ns = v->line->out_end_ns;
+	ok = m ? wait_gate(v, buf, m, v->line->out_ns, false) : 0;
+	if (ok == m || !wait_keep(v, buf, ok, m))
+		return m;
+	if (f->steady) {
+		f->took_end_ns = part_ns(f->took_ns, f->took_end_ns, ok, m);
+		w->ns = f->took_end_ns;
+	}
+	/* all of it kept: looked into at once, it may go out after all */
+	return ok ? ok : feed_take(v, buf);
+}
+
+/* opened, it waits on for its time, in pieces stamped as they had arrived */
+void feed_push(struct delay_way *v, const u8 *b, size_t len)
+{
+	struct delay_feed *f = v->feed;
+	size_t n, m;
+
+	for (n = 0; n < len; n += m) {
+		m = min_t(size_t, len - n, OUT_PIECE);
+		if (!line_push(&f->out, b + n, m, part_ns(f->took_ns, f->took_end_ns, n, len),
+			       v->d->ms))
+			dmxcsa_drop(v->node, DROP_LINE_FULL, 1, m, line_used(&f->out) >> 10,
+				    f->out.size >> 10);
+	}
+}
+
+/* ------------------------------------------------------------- readers */
+
+/* while it waits for a word the line holds on to it as long as the delay can
+ * grow */
+void way_push(struct delay_way *v, const u8 *data, size_t len)
+{
+	if (!line_push(v->line, data, len, now_ns(), v->d->ms))
+		dmxcsa_drop(v->node, DROP_LINE_FULL, 1, len, line_used(v->line) >> 10,
+			    v->line->size >> 10);
+}
+
+/*
+ * What was kept back goes first, then what has come due, as far as the wait
+ * lets it, each piece opened by ops->run on its way to the reader. The lock is
+ * held throughout: a catching-up reader must not drain its whole backlog under
+ * it, or a decoder's worker is starved and its line runs away. What is left
+ * goes out on the next read, same as the worker's OUT_BUDGET_MS round. buf
+ * takes RBUFSZ; the bytes handed over.
+ */
+size_t way_read(struct delay_way *v, u8 *buf, u8 __user *ubuf, size_t len)
+{
+	struct dmxcsa_wait *w = v->w;
+	u64 start = now_ns();
+	size_t out = 0;
+
+	while (out + TS_LEN <= len) {
+		u8 *b = buf;
+		size_t m, ok;
+
+		if (now_ns() - start > (u64)OUT_BUDGET_MS * NSEC_PER_MSEC)
+			break;
+		if (w->len) {
+			/* kept back before: it goes first */
+			if (now_ns() - w->ns < (u64)v->d->ms * NSEC_PER_MSEC)
+				break;
+			b = w->buf + w->off;
+			m = min(w->len, len - out);
+			m -= m % TS_LEN;
+			m = wait_gate(v, b, m, w->ns, true);
+			w->off += m;
+			w->len -= m;
+		} else {
+			m = line_take(v->line, buf, min_t(size_t, len - out, RBUFSZ), now_ns(),
+				      v->d->ms);
+			ok = m ? wait_gate(v, buf, m, v->line->out_ns, false) : 0;
+			if (ok < m && wait_keep(v, buf, ok, m)) {
+				m = ok;
+				if (!m)
+					continue;
+			}
+		}
+		if (!m)
+			break;
+		v->ops->run(v, b, m);
+		if (copy_to_user(ubuf + out, b, m))
+			break;
+		out += m;
+	}
+	return out;
 }

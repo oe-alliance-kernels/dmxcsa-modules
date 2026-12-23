@@ -40,6 +40,23 @@ void dmxcsa_note_late(const struct dmxcsa_who *w, const u8 *cw, int late, int fr
 		      int result, int buf_kb, int buf_size_kb);
 void dmxcsa_note_bad(const struct dmxcsa_who *w, const u8 *cw);
 void dmxcsa_note_drop(const struct dmxcsa_who *w, int kind, u64 count, u64 bytes, int a, int b);
+/* the same for the service on a node, as the backend knows it */
+void dmxcsa_drop(int node, int kind, u64 count, u64 bytes, int a, int b);
+/* sends the events dmxcsa_event() noted; from the worker, with no lock held */
+void dmxcsa_events_tell(void);
+/* the picture of decoder id, as a line of outputs shows it; before the lock */
+int dmxcsa_path_video(char *b, size_t n, int id, unsigned int *fps);
+
+/*
+ * What every backend gives the shared parts: the service on a demux node, the
+ * node an engine descrambles for, how far a node's line is filled (latecw)
+ * and the picture of video decoder id (size, interlaced, frame rate in mHz;
+ * false for none).
+ */
+void dmxcsa_who(struct dmxcsa_who *w, int node);
+int dmxcsa_eng_node(const struct engine *e);
+void dmxcsa_line_fill(int node, int *kb, int *size_kb);
+bool dmxcsa_video(int id, unsigned int *x, unsigned int *y, bool *ilace, unsigned int *mhz);
 /* wakes whoever waits on the files; from the worker, with no lock held */
 void dmxcsa_notes_tell(void);
 void dmxcsa_status_exit(void);

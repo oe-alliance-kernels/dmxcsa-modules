@@ -25,6 +25,8 @@
 #include "dmxcsa.h"
 #include "params.h"
 #include "status.h"
+#include "delay.h"
+#include "words.h"
 
 /* what the build was made from, after the version on the status page only */
 #ifndef DMXCSA_BUILD
@@ -592,6 +594,84 @@ static ssize_t drops_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNE
 
 static struct module_attribute drops_attr = __ATTR(drops, 0444, drops_show, NULL);
 
+/* a place the stream lost data, of the service on the node */
+void dmxcsa_drop(int node, int kind, u64 count, u64 bytes, int a, int b)
+{
+	struct dmxcsa_who w;
+
+	dmxcsa_who(&w, node);
+	dmxcsa_note_drop(&w, kind, count, bytes, a, b);
+}
+
+/* ------------------------------------------------------------- events */
+
+/*
+ * What happened to a service that its viewer should hear of goes out as a
+ * change uevent of the module, DMXCSA_EVENT naming it and DMXCSA_DEMUX the
+ * node. Noted wherever it happens, sent from the worker with no lock held.
+ */
+static unsigned long event_nodes[DMXCSA_EV_N];	/* a bit per node */
+
+void dmxcsa_event(int what, int node)
+{
+	if (what >= 0 && what < DMXCSA_EV_N && node >= 0 && node < BITS_PER_LONG)
+		set_bit(node, &event_nodes[what]);
+}
+
+void dmxcsa_events_tell(void)
+{
+	static const char *const name[DMXCSA_EV_N] = { "raised", "limit", "badcw" };
+	int what, node;
+
+	for (what = 0; what < DMXCSA_EV_N; what++) {
+		unsigned long nodes = xchg(&event_nodes[what], 0);
+
+		for (node = 0; nodes; node++, nodes >>= 1) {
+			char ev[32], dmx[24];
+			char *envp[] = { ev, dmx, NULL };
+
+			if (!(nodes & 1))
+				continue;
+			snprintf(ev, sizeof(ev), "DMXCSA_EVENT=%s", name[what]);
+			snprintf(dmx, sizeof(dmx), "DMXCSA_DEMUX=%d", node);
+			kobject_uevent_env(&THIS_MODULE->mkobj.kobj, KOBJ_CHANGE, envp);
+		}
+	}
+}
+
+/* ------------------------------------------------------------ picture */
+
+/* the picture the service sends, for /proc/dmxcsa; before the lock */
+static void dmxcsa_video_text(char *out, size_t size)
+{
+	unsigned int x, y, fr;
+	bool il;
+	int len;
+
+	if (!dmxcsa_video(0, &x, &y, &il, &fr)) {
+		snprintf(out, size, "none");
+		return;
+	}
+	len = scnprintf(out, size, "%ux%u %s", x, y, il ? "interlaced" : "progressive");
+	if (fr % 1000)
+		len += scnprintf(out + len, size - len, ", %u.%03u fps", fr / 1000, fr % 1000);
+	else if (fr)
+		scnprintf(out + len, size - len, ", %u fps", fr / 1000);
+}
+
+/* the picture of decoder id for a line of outputs, read without the lock */
+int dmxcsa_path_video(char *b, size_t n, int id, unsigned int *fps)
+{
+	unsigned int x, y, fr;
+	bool il;
+
+	*fps = 0;
+	if (!dmxcsa_video(id, &x, &y, &il, &fr))
+		return scnprintf(b, n, "-");
+	*fps = fr / 1000;
+	return scnprintf(b, n, "%ux%u%c", x, y, il ? 'i' : 'p');
+}
+
 void dmxcsa_status_exit(void)
 {
 	kfree(tz_buf);
@@ -1059,7 +1139,19 @@ static int show(struct seq_file *m, void *v)
 	show_cpufreq(m);
 	show_load(m);
 
+	/* the picture first: its driver takes its own lock on the way */
+	if (n)
+		dmxcsa_video_text(p->svc.video, sizeof(p->svc.video));
 	be->fill(p, n);
+	/* what the shared parts count themselves */
+	p->since.crccws = st_cw_halves >= 8 ? cw_bent() : -1;
+	p->since.waits[0] = delay_waits[0];
+	p->since.waits[1] = delay_waits[1];
+	p->since.wait_ms[0] = delay_wait_ms[0];
+	p->since.wait_ms[1] = delay_wait_ms[1];
+	p->svc.bent = cw_bent();
+	p->svc.cw_sum = st_cw_sum;
+	p->svc.cw_halves = st_cw_halves;
 	show_since(m, &p->since);
 	if (p->svc.npaths)
 		show_service(m, &p->svc);
