@@ -10066,19 +10066,7 @@ static int __init dmxcsa_init(void)
 
 	stm_pti_init();
 	nx_init();
-	dmxcsa_proc_init(&be);
-	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_active_attr.attr))
-		pr_warn("dmxcsa: /sys/module/dmxcsa/active is missing\n");
-	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_shadows_attr.attr))
-		pr_warn("dmxcsa: /sys/module/dmxcsa/shadows is missing\n");
-	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_latecw_attr.attr))
-		pr_warn("dmxcsa: /sys/module/dmxcsa/latecw is missing\n");
-	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_badcw_attr.attr))
-		pr_warn("dmxcsa: /sys/module/dmxcsa/badcw is missing\n");
-	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_drops_attr.attr))
-		pr_warn("dmxcsa: /sys/module/dmxcsa/drops is missing\n");
-	if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_outputs_attr.attr))
-		pr_warn("dmxcsa: /sys/module/dmxcsa/outputs is missing\n");
+	dmxcsa_files_init(&be);
 
 	find_big_cpus();
 	for (i = 0; i < MAX_PATHS; i++) {
@@ -10100,13 +10088,7 @@ static int __init dmxcsa_init(void)
 				kthread_stop(worker[i]);
 				worker[i] = NULL;
 			}
-		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_shadows_attr.attr);
-		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_latecw_attr.attr);
-		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_badcw_attr.attr);
-		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_drops_attr.attr);
-		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_outputs_attr.attr);
-		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_active_attr.attr);
-		dmxcsa_proc_exit();
+		dmxcsa_files_exit();
 		unhook_fcc();
 		unhook_av_nodes();
 		unhook_ca_nodes();
@@ -10185,13 +10167,8 @@ static void __exit dmxcsa_exit(void)
 	if (own_task)
 		kthread_stop(own_task);
 	nx_exit();
-	sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_shadows_attr.attr);
-	sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_latecw_attr.attr);
-	sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_badcw_attr.attr);
-	sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_drops_attr.attr);
+	dmxcsa_files_exit();
 	dmxcsa_status_exit();
-	sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &dmxcsa_active_attr.attr);
-	dmxcsa_proc_exit();
 
 	for (i = 0; i < MAX_RDR; i++) {
 		path_free(rdr[i].p);

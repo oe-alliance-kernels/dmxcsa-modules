@@ -3175,10 +3175,6 @@ static int path_video(char *b, size_t n, unsigned int *fps)
 /* ------------------------------------------------------- sysfs: outputs */
 
 
-static struct module_attribute *attrs[] = {
-	&dmxcsa_active_attr, &dmxcsa_shadows_attr, &dmxcsa_latecw_attr, &dmxcsa_badcw_attr, &dmxcsa_drops_attr, &dmxcsa_outputs_attr,
-};
-
 /* -------------------------------------------------------------- worker */
 
 /* the last second's load */
@@ -4337,10 +4333,7 @@ static int __init cnxt_init(void)
 		pr_err("dmxcsa: no channel control entry in the driver (%d)\n", rc);
 		goto unhook;
 	}
-	dmxcsa_proc_init(&be);
-	for (i = 0; i < ARRAY_SIZE(attrs); i++)
-		if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &attrs[i]->attr))
-			pr_warn("dmxcsa: /sys/module/dmxcsa/%s is missing\n", attrs[i]->attr.name);
+	dmxcsa_files_init(&be);
 	schedule_delayed_work(&work, HZ / 20);
 	return 0;
 unhook:
@@ -4353,11 +4346,7 @@ fail:
 
 static void __exit cnxt_exit(void)
 {
-	int i;
-
-	for (i = 0; i < ARRAY_SIZE(attrs); i++)
-		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &attrs[i]->attr);
-	dmxcsa_proc_exit();
+	dmxcsa_files_exit();
 	cancel_delayed_work_sync(&work);
 	unhook_ctrl();
 	/* the hand-back of a zap, which is proven: under the lock, the

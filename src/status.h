@@ -44,7 +44,6 @@ void dmxcsa_note_drop(const struct dmxcsa_who *w, int kind, u64 count, u64 bytes
 void dmxcsa_notes_tell(void);
 void dmxcsa_status_exit(void);
 
-extern struct module_attribute dmxcsa_latecw_attr, dmxcsa_badcw_attr, dmxcsa_drops_attr;
 
 
 /* the status page's columns */
@@ -254,7 +253,6 @@ struct dmxcsa_outline {
 
 #define DMXCSA_OUTLINES	(MAX_PATHS + MAX_RDR)
 
-extern struct module_attribute dmxcsa_outputs_attr, dmxcsa_active_attr, dmxcsa_shadows_attr;
 
 /* what a backend runs, for /proc/dmxcsa: status.c writes the page, from what
  * these tell and the page the backend fills in */
@@ -280,8 +278,9 @@ struct dmxcsa_backend {
 	void (*shadows)(int s[MAX_PATHS][2]);
 };
 
-void dmxcsa_proc_init(const struct dmxcsa_backend *b);
-void dmxcsa_proc_exit(void);
+/* /proc/dmxcsa and the files in /sys/module/dmxcsa, for b */
+void dmxcsa_files_init(const struct dmxcsa_backend *b);
+void dmxcsa_files_exit(void);
 /* wakes those waiting on active and shadows if they changed; from the
  * worker, with no lock held */
 void dmxcsa_paths_tell(void);

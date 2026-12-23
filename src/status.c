@@ -474,8 +474,8 @@ static ssize_t badcw_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNE
 	return len;
 }
 
-struct module_attribute dmxcsa_latecw_attr = __ATTR(latecw, 0444, latecw_show, NULL);
-struct module_attribute dmxcsa_badcw_attr = __ATTR(badcw, 0444, badcw_show, NULL);
+static struct module_attribute latecw_attr = __ATTR(latecw, 0444, latecw_show, NULL);
+static struct module_attribute badcw_attr = __ATTR(badcw, 0444, badcw_show, NULL);
 
 /* from the worker, with no lock held */
 void dmxcsa_notes_tell(void)
@@ -590,7 +590,7 @@ static ssize_t drops_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNE
 	return len;
 }
 
-struct module_attribute dmxcsa_drops_attr = __ATTR(drops, 0444, drops_show, NULL);
+static struct module_attribute drops_attr = __ATTR(drops, 0444, drops_show, NULL);
 
 void dmxcsa_status_exit(void)
 {
@@ -1092,17 +1092,6 @@ static const struct file_operations pops = {
 };
 #endif
 
-void dmxcsa_proc_init(const struct dmxcsa_backend *b)
-{
-	be = b;
-	proc_create("dmxcsa", 0444, NULL, &pops);
-}
-
-void dmxcsa_proc_exit(void)
-{
-	remove_proc_entry("dmxcsa", NULL);
-}
-
 /* ------------------------------------------- /sys/module/dmxcsa/outputs */
 
 /* a service, stream or network id: 0x10000 | id for the stream ones, 0 = not
@@ -1199,7 +1188,7 @@ static ssize_t outputs_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 	return len;
 }
 
-struct module_attribute dmxcsa_outputs_attr = __ATTR(outputs, 0444, outputs_show, NULL);
+static struct module_attribute outputs_attr = __ATTR(outputs, 0444, outputs_show, NULL);
 
 /* -------------------------------------- /sys/module/dmxcsa/active, shadows */
 
@@ -1257,8 +1246,8 @@ static ssize_t shadows_show(MODATTR_CONST struct module_attribute *a, MODATTR_OW
 	return n;
 }
 
-struct module_attribute dmxcsa_active_attr = __ATTR(active, 0444, active_show, NULL);
-struct module_attribute dmxcsa_shadows_attr = __ATTR(shadows, 0444, shadows_show, NULL);
+static struct module_attribute active_attr = __ATTR(active, 0444, active_show, NULL);
+static struct module_attribute shadows_attr = __ATTR(shadows, 0444, shadows_show, NULL);
 
 void dmxcsa_paths_tell(void)
 {
@@ -1274,4 +1263,31 @@ void dmxcsa_paths_tell(void)
 		memcpy(shadows_told, s, sizeof(s));
 		sysfs_notify(&THIS_MODULE->mkobj.kobj, NULL, "shadows");
 	}
+}
+
+/* ------------------------------------------------------------ the files */
+
+static struct module_attribute *const files[] = {
+	&active_attr, &shadows_attr, &latecw_attr,
+	&badcw_attr, &drops_attr, &outputs_attr,
+};
+
+void dmxcsa_files_init(const struct dmxcsa_backend *b)
+{
+	int i;
+
+	be = b;
+	proc_create("dmxcsa", 0444, NULL, &pops);
+	for (i = 0; i < ARRAY_SIZE(files); i++)
+		if (sysfs_create_file(&THIS_MODULE->mkobj.kobj, &files[i]->attr))
+			pr_warn("dmxcsa: /sys/module/dmxcsa/%s is missing\n", files[i]->attr.name);
+}
+
+void dmxcsa_files_exit(void)
+{
+	int i;
+
+	for (i = 0; i < ARRAY_SIZE(files); i++)
+		sysfs_remove_file(&THIS_MODULE->mkobj.kobj, &files[i]->attr);
+	remove_proc_entry("dmxcsa", NULL);
 }
