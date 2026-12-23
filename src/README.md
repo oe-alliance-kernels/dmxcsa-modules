@@ -48,10 +48,12 @@ descrambler does. Look there first.
 
 ```
 src/            the module
-  main.c          ca and demux hooks, slots, tap, shadow, decoder hand-over,
-                  playback paths and the delay of each node
+  main.c          ca and demux hooks, slots, tap, shadow, decoder hand-over
+                  and the playback paths
   engine.c        the descrambler of one slot on one path
   line.c          the playback delay line
+  delay.c         the rules of the delay: where it starts, how a late word
+                  raises it, how a path waits for a word that is late
   csa_kernel.c    stands in for libdvbcsa's dvbcsa_bs_algo.c (see below)
   csa_neon.c      runs the bitslice under kernel_neon_begin() on arm
   csa_dual.c      32-bit arm: NEON or the 32-bit word, picked at load

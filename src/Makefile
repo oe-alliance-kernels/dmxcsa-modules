@@ -179,9 +179,9 @@ endif
 # delay line are the same
 ifneq ($(CONFIG_ARCH_KRONOS),)
   dmxcsa-cnxt := y
-  dmxcsa-objs := cnxt.o engine.o line.o status.o params.o
+  dmxcsa-objs := cnxt.o engine.o line.o delay.o status.o params.o
 else
-  dmxcsa-objs := main.o engine.o line.o status.o params.o
+  dmxcsa-objs := main.o engine.o line.o delay.o status.o params.o
 endif
 dmxcsa-objs += csa_neon.o \
 	libdvbcsa/src/dvbcsa_block.o \

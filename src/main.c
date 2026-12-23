@@ -95,6 +95,7 @@
 #include "dmxcsa.h"
 #include "status.h"
 #include "params.h"
+#include "delay.h"
 
 /* setting a demux node's source left the mainline api; the drivers kept it */
 #ifndef DMX_SET_SOURCE
@@ -366,8 +367,6 @@ static void uexit(void)
 #endif
 
 /* the playback delay, as a userspace software descrambler has it */
-#define AUTO_START_MS		100	/* small, so zapping stays quick */
-#define RAISE_MARGIN_MS		100
 
 const u8 ecm_modes[N_ECM_MODES] = { 0x04, 0x0a };
 
@@ -1227,8 +1226,6 @@ u64 st_pes_ok, st_pes_bad;
 static u64 st_moved, st_back, st_carried, st_stc;
 static u64 st_relinks;
 static u64 st_rd_reads, st_rd_bytes;
-static u64 st_waits[2];			/* for a word: readers, decoders */
-static int st_wait_ms[2];		/* the longest */
 static u32 last_nr[6];
 static int last_nr_i;
 /* the service the status page counts for, see stats_zap() */
@@ -2119,19 +2116,6 @@ struct pbhold {
 	int room;			/* what a raise can still take up */
 };
 
-struct pbwait {
-	bool file;			/* for a file or the network, see path_plays() */
-	u8 *buf;			/* taken off the line, not to go out yet */
-	size_t off, len;		/* what is left of it */
-	u64 ns, end_ns;			/* when it had arrived, its end */
-	int slot;			/* whose word it waits for, when on */
-	bool on;
-	u64 since;
-	bool looked;			/* begun to look ahead, up to cur */
-	struct line_cur cur;
-	struct look look;
-};
-
 struct pbpath {
 	int node;
 	bool decoder;			/* the shadow's feed, not a reader */
@@ -2150,7 +2134,8 @@ struct pbpath {
 	u64 took_ns, took_end_ns;	/* when what live_take() gave had arrived */
 	struct engine *eng[MAX_SLOTS];
 	struct stm_mark mark;		/* sh4 only, see stm_pti_mark() */
-	struct pbwait wait;		/* for a word that is late, see path_gate() */
+	struct dmxcsa_wait wait;	/* for a word that is late, see path_gate() */
+	struct delay_way way;		/* the line, the wait and the node's delay, for delay.c */
 	struct pbhold hold;		/* its decoders paused meanwhile, see hold_fn() */
 	u64 start_ns;			/* when it came up, see outputs_show() */
 	u64 bytes;			/* what went through it */
@@ -2161,14 +2146,9 @@ struct pbpath {
 };
 
 struct nodedelay {
-	int ms;				/* in force */
-	bool automatic;			/* grows by late words: not off */
+	struct delay_node d;
 	int paths;
-	u64 raises;
 	int ahead;			/* ms the path started with from the fast channel change's keep, 0 = none */
-	int last_late;
-	u8 raised_cw[8];		/* the word the last raise was for */
-	unsigned int limits;		/* log rate limit */
 };
 
 static struct nodedelay nd[MAX_NODES];
@@ -2713,13 +2693,13 @@ static void hold_arm(struct pbpath *p)
 {
 	struct pbhold *h = &p->hold;
 
-	if (!p->steady || !nd[p->node].automatic || READ_ONCE(h->armed) ||
-	    nd[p->node].ms >= MAX_DELAY_MS)
+	if (!p->steady || !nd[p->node].d.automatic || READ_ONCE(h->armed) ||
+	    nd[p->node].d.ms >= MAX_DELAY_MS)
 		return;
 	h->since = ktime_get_ns();
 	h->ended = 0;
 	h->ms = 0;
-	h->room = MAX_DELAY_MS - nd[p->node].ms;
+	h->room = MAX_DELAY_MS - nd[p->node].d.ms;
 	smp_wmb();
 	WRITE_ONCE(h->armed, true);
 	mod_delayed_work(system_long_wq, &h->dw, 0);
@@ -2738,6 +2718,8 @@ static void hold_kick(struct pbpath *p, int raised)
 		WRITE_ONCE(h->ended, ktime_get_ns());
 	mod_delayed_work(system_long_wq, &h->dw, 0);
 }
+
+static const struct delay_ops path_delay_ops;
 
 static struct pbpath *path_new(int node, bool decoder)
 {
@@ -2759,25 +2741,19 @@ static struct pbpath *path_new(int node, bool decoder)
 	if (decoder)
 		carry[node].valid = false;
 
-	if (!n->paths++ && !delay_keep) {
-		int want = READ_ONCE(delay);
-
-		n->automatic = want != 0;
-		n->ms = want < 0 ? AUTO_START_MS : min(want, MAX_DELAY_MS);
-		n->raises = 0;
-		n->last_late = 0;
-		memset(n->raised_cw, 0, sizeof(n->raised_cw));
-		n->limits = 0;
-	}
+	if (!n->paths++ && !delay_keep)
+		delay_begin(&n->d);
 	if (decoder)
 		p->prebuffer_set = p->prebuffer_ms = clamp(READ_ONCE(prebuffer), 0, PREBUFFER_MAX_MS);
 	/* also with no delay at all: what the demux hands over a few packets at
 	 * a time leaves the line in one piece */
-	if (line_init(&p->line, max(n->ms, AUTO_START_MS) + p->prebuffer_ms))
+	if (line_init(&p->line, max(n->d.ms, AUTO_START_MS) + p->prebuffer_ms))
 		pr_warn("dmxcsa: no memory for a delay line, running without\n");
 	else
 		p->delayed = true;
 	p->steady = decoder && p->delayed && steady_wanted() && !line_init(&p->out, AUTO_START_MS);
+	p->way = (struct delay_way){ &p->line, &p->wait, &n->d, p->eng, MAX_SLOTS, node, decoder,
+				     &path_delay_ops };
 	if (p->steady)
 		INIT_DELAYED_WORK(&p->hold.dw, hold_fn);
 	return p;
@@ -2835,62 +2811,21 @@ static void node_credit(int node, int ms)
 				engine_credit(ps[j]->eng[i], ms);
 }
 
-/*
- * What a late word measured is what the delay fell short by. Automatic covers
- * it in one step, up to the ceiling - stepping would stall the picture once
- * per step. A shortfall even the ceiling would not cover is a word that went
- * missing rather than late, and it leaves the delay as it is. A value the
- * user set is where it starts: it stood still at a late word, the picture
- * broke at every one again.
- */
-/* what came of a late word, for /sys/module/dmxcsa/latecw */
-enum { LATE_RAISED, LATE_LIMIT, LATE_MAX };
+/* A late word raises the node's delay by the rules of delay.c; what the raise
+ * does to the node's decoders is this backend's own. */
 static void late_note(int node, int parity, const u8 *cw, int late, int from, int to,
 		      int result);
 
 static void node_late(int node, int late, int parity, const u8 *cw)
 {
+	int by;
+
 	/* a held word came late: the test has done its work */
 	if (READ_ONCE(held.left) && held.node == node)
 		WRITE_ONCE(held.left, 0);
-	struct nodedelay *n = &nd[node];
-	int was = n->ms, want;
-
-	/* the raise is taken at once, so another path that finds the same
-	 * word late afterwards is covered already: one late word, one raise */
-	if (n->automatic && !memcmp(cw, n->raised_cw, 8))
+	by = delay_late(&nd[node].d, node, late, parity, cw, late_note);
+	if (!by)
 		return;
-	n->last_late = late;
-	/* with no delay at all a late word is what was asked for */
-	if (!n->automatic)
-		return;
-
-	if (was + late > MAX_DELAY_MS) {
-		dmxcsa_event(DMXCSA_EV_LIMIT, node);
-		late_note(node, parity, cw, late, was, was, LATE_LIMIT);
-		if (++n->limits <= 5 || !(n->limits % 50))
-			say("demux%d: control word was %d ms late, more than the delay can take up; it stays at %d ms",
-			    node, late, was);
-		return;
-	}
-
-	want = was + late + max(late / 5, RAISE_MARGIN_MS);
-	if (want > MAX_DELAY_MS)
-		want = MAX_DELAY_MS;
-	if (want <= was) {
-		dmxcsa_event(DMXCSA_EV_LIMIT, node);
-		late_note(node, parity, cw, late, was, was, LATE_MAX);
-		if (++n->limits <= 5 || !(n->limits % 50))
-			say("demux%d: control word was %d ms late, the delay cannot grow past %d ms",
-			    node, late, was);
-		return;
-	}
-
-	n->ms = want;
-	n->raises++;
-	memcpy(n->raised_cw, cw, 8);
-	dmxcsa_event(DMXCSA_EV_RAISED, node);
-	late_note(node, parity, cw, late, was, want, LATE_RAISED);
 	/* No timestamp shift on a raise: leaving pcr/pts untouched lets the
 	 * decoder's clock run on behind the wall, as at a fixed delay, instead
 	 * of jumping its pcr by the raise, which the decoder's clock on the slow
@@ -2898,19 +2833,17 @@ static void node_late(int node, int late, int parity, const u8 *cw)
 	 * does move on by it, past the gap: else every block comes that much
 	 * later than its due and the raise eats the lead for good. */
 	if (live_of(node)) {
-		live_of(node)->shift_pending += want - was;
-		live_of(node)->clock_owed_ms += want - was;
-		hold_kick(live_of(node), want - was);
+		live_of(node)->shift_pending += by;
+		live_of(node)->clock_owed_ms += by;
+		hold_kick(live_of(node), by);
 		/* the late word broke the picture and the sound anyway: the
 		 * decoder's prebuffer, which the gap used up, is laid in again
 		 * in the same go */
 		if (live_of(node)->prebuffer_set)
 			live_of(node)->prebuffer_again = true;
 	}
-	say("demux%d: control word was %d ms late for a %d ms delay, raised to %d ms",
-	    node, late, was, want);
 	/* the gap moves the periods in flight along with it */
-	node_credit(node, want - was);
+	node_credit(node, by);
 }
 
 /* descramble a run of whole packets that is leaving through this path */
@@ -2920,7 +2853,7 @@ static void path_run(struct pbpath *p, u8 *data, size_t len)
 	int i, late;
 
 	p->bytes += len;
-	p->mark.lag_ms = p->delayed ? nd[p->node].ms : 0;
+	p->mark.lag_ms = p->delayed ? nd[p->node].d.ms : 0;
 	stm_pti_mark(&p->mark, data, len);
 	for (i = 0; i < MAX_SLOTS; i++) {
 		struct slot *s = &slots[i];
@@ -4167,7 +4100,7 @@ static void path_up(struct dpath *dp, int node, struct decf *fresh)
 	spin_unlock(&stclock);
 
 	say("demux%d: decoder runs via demux%d, %d pids, delay %s%d ms", node, dp->sh, dp->tap_n,
-	    nd[node].automatic ? "automatic from " : "", nd[node].ms);
+	    nd[node].d.automatic ? "automatic from " : "", nd[node].d.ms);
 	if (worker[dp->idx])
 		wake_up_process(worker[dp->idx]);
 	atomic_dec(&path_starting);
@@ -5255,31 +5188,16 @@ static void find_big_cpus(void)
 /* ------------------------------------------------ waiting for a late word */
 
 /*
- * Where a period starts whose word has not come yet, the stream of a path
- * stops right there and goes on with the same packet once the word is there.
- * Nothing is lost for a late word then, whatever the delay is set to, and
- * nothing changes places. What came meanwhile follows as far as it is due.
- *
- * It waits for as long as the delay can grow. Nor does it wait on when the
- * packets ahead show that the word in force opens them, the service keeping
- * its word, or that the parity changed in stray packets only.
- *
- * A decoder runs dry meanwhile and the picture stands, as it does for the
- * raise of the delay that follows anyway: so the raise is made as the word
- * comes, before anything goes out, and the two are one pause. When nothing is
- * worth waiting for any more, a file takes what was held back as it is, while
- * a decoder would stay behind by it for good: there it is left out and the
- * stream goes on at the delay it had.
+ * The rules are delay.c's: a path stops where a period starts whose word has
+ * not come yet and goes on with the same packet once it is there. What is
+ * this backend's own: which descramblers of the path count, which reader plays
+ * what it reads, and the decoders paused meanwhile.
  *
  * A picture or a sound userspace plays itself is read like a recording but has
  * to stay with the rest of the service: it waits by the rules of the decoder.
  * Those take their own pid only, what goes into a file or over the network has
  * the pat or several pids.
  */
-#define LOOK_AHEAD_MS	1000		/* the parity has to have changed by then */
-#define WAIT_TELL_MS	20		/* shorter: only looked ahead, not waited */
-#define SKIP_MIN_MS	100		/* not worth a jump in the stream */
-#define SOUND_GAP_MS	500		/* a player's sound, after a wait */
 
 /* what this path carries is played right away, by the decoder or by userspace */
 static bool path_plays(struct pbpath *p, const u8 *data, size_t len)
@@ -5306,195 +5224,51 @@ static bool path_plays(struct pbpath *p, const u8 *data, size_t len)
 	return !p->wait.file;
 }
 
-static void wait_over(struct pbpath *p, const char *why)
+static struct pbpath *way_path(struct delay_way *v)
 {
-	struct pbwait *w = &p->wait;
-	int ms = (int)div_u64(now_ns() - w->since, NSEC_PER_MSEC);
-
-	w->on = false;
-	hold_kick(p, 0);
-	if (!w->file)
-		p->line.held_ms = 0;
-	if (ms < WAIT_TELL_MS)
-		return;
-	st_waits[p->decoder]++;
-	st_wait_ms[p->decoder] = max(st_wait_ms[p->decoder], ms);
-	if (debug)
-		say("demux%d: %s waited %d ms for its cw: %s", p->node,
-		    p->decoder ? "decoder" : "reader", ms, why);
+	return container_of(v, struct pbpath, way);
 }
 
-/* what was held back too long to be played is left out */
-static void wait_skip(struct pbpath *p)
+/* only the slots on the path's node gate it */
+static bool way_usable(struct delay_way *v, int i)
 {
-	size_t n = p->wait.len + line_skip(&p->line, now_ns(), nd[p->node].ms);
-
-	p->wait.len = 0;
-	if (debug)
-		say("demux%d: %s goes on %zu KB further ahead", p->node,
-		    p->decoder ? "decoder" : "reader", n >> 10);
+	return slot_dmx(&slots[i]) == way_path(v)->node;
 }
 
-/* look through what is held back and what follows it: true where the word in
- * force opens it */
-static bool wait_look(struct pbpath *p, struct engine *e, int ahead_ms, bool *stray)
+static void way_late(struct delay_way *v, int late, int parity, const u8 *cw)
 {
-	struct pbwait *w = &p->wait;
-	u8 pkt[TS_LEN];
-	size_t n;
-	u64 at;
-
-	if (!w->looked) {
-		w->looked = true;
-		memset(&w->look, 0, sizeof(w->look));
-		line_look_start(&p->line, &w->cur);
-		for (n = w->off; n + TS_LEN <= w->off + w->len; n += TS_LEN)
-			if (engine_look(e, &w->look, w->buf + n))
-				return true;
-	}
-	while (!w->look.done && line_look(&w->cur, pkt, &at)) {
-		if (engine_look(e, &w->look, pkt))
-			return true;
-		if (!w->look.turned && at > w->ns + (u64)ahead_ms * NSEC_PER_MSEC) {
-			*stray = true;
-			break;
-		}
-	}
-	return false;
+	node_late(v->node, late, parity, cw);
 }
 
-/* The word a path that plays waited for came: true when nothing goes out yet. */
-static bool wait_came(struct pbpath *p, u64 due)
+static void way_over(struct delay_way *v)
 {
-	struct pbwait *w = &p->wait;
-	struct engine *e = p->eng[w->slot];
-	bool behind = now_ns() - due > (u64)SKIP_MIN_MS * NSEC_PER_MSEC, stray = false;
-	int parity;
-	u64 word = e ? engine_waited(e, &parity) : 0;
-	u8 cw[8];
-
-	if (!word) {
-		/* another service, or none */
-		if (behind)
-			wait_skip(p);
-		return behind;
-	}
-	w->looked = false;
-	if (wait_look(p, e, LOOK_AHEAD_MS, &stray)) {
-		if (word > due) {
-			int late = (int)div_u64(word - due, NSEC_PER_MSEC);
-
-			engine_cw(e, parity, cw);
-			engine_lead_late(e, parity, late);
-			node_late(p->node, late, parity, cw);
-		}
-		if (!p->decoder && now_ns() - w->since > (u64)SKIP_MIN_MS * NSEC_PER_MSEC) {
-			/* userspace went on playing until it ran dry: only a gap in
-			 * the sound makes it take up the clock again */
-			w->len = 0;
-			line_skip(&p->line, w->ns + (u64)SOUND_GAP_MS * NSEC_PER_MSEC, 0);
-			return true;
-		}
-		return now_ns() - w->ns < (u64)nd[p->node].ms * NSEC_PER_MSEC;
-	}
-	/* it does not open the period, or nothing in hand can tell */
-	if (w->look.misses < 2 || !behind)
-		return false;
-	engine_skip(e, due);
-	wait_skip(p);
-	return true;
+	hold_kick(way_path(v), 0);
 }
 
-/*
- * How much of what is due may go out. kept: it lies in the path's buffer, what
- * may not go out is kept back there first and then waited for. Under the lock,
- * a decoder's under its rd_lock as well.
- */
+static void way_waits(struct delay_way *v)
+{
+	hold_arm(way_path(v));
+}
+
+static const struct delay_ops path_delay_ops = {
+	.usable = way_usable,
+	.late = way_late,
+	.over = way_over,
+	.waits = way_waits,
+};
+
+/* How much of what is due may go out, see wait_gate(). Under the lock, a
+ * decoder's under its rd_lock as well. */
 static size_t path_gate(struct pbpath *p, const u8 *data, size_t len, u64 arrived_ns, bool kept)
 {
-	u64 due = arrived_ns + (u64)nd[p->node].ms * NSEC_PER_MSEC;
-	struct pbwait *w = &p->wait;
-	int i, who = -1, ahead = LOOK_AHEAD_MS;
-	bool stray = false, plays;
-	size_t ok = len, n;
-
-	/* with the delay switched off a late word costs its period */
-	if (!nd[p->node].automatic)
-		return len;
-	plays = path_plays(p, data, len);
-	for (i = 0; i < MAX_SLOTS; i++) {
-		if (!p->eng[i] || slot_dmx(&slots[i]) != p->node)
-			continue;
-		n = engine_gate(p->eng[i], data, len, due);
-		if (n < ok) {
-			ok = n;
-			who = i;
-		}
-	}
-	if (ok) {
-		if (w->on) {
-			wait_over(p, "it came");
-			if (plays && wait_came(p, due))
-				return 0;
-		}
-		return ok;
-	}
-	/* kept back first, then waited for */
-	if (!kept)
-		return 0;
-
-	if (!w->on || w->slot != who) {
-		if (!w->on)
-			w->since = now_ns();
-		w->on = true;
-		w->slot = who;
-		w->looked = false;
-		p->line.held_ms = MAX_DELAY_MS;
-	}
-	/* what plays is not held up to tell stray packets: what the delay has in
-	 * hand has to do */
-	if (plays)
-		ahead = clamp(nd[p->node].ms, AUTO_START_MS, LOOK_AHEAD_MS);
-	if (wait_look(p, p->eng[who], ahead, &stray)) {
-		engine_pass(p->eng[who], 0);
-		wait_over(p, "the one in force goes on");
-		return len;
-	}
-	if (stray) {
-		engine_pass(p->eng[who], due);
-		wait_over(p, "stray packets, not a new period");
-		return len;
-	}
-	if (w->look.done)
-		hold_arm(p);
-	if (now_ns() - arrived_ns < (u64)MAX_DELAY_MS * NSEC_PER_MSEC)
-		return 0;
-	wait_over(p, "it did not come");
-	if (plays && now_ns() - due > (u64)SKIP_MIN_MS * NSEC_PER_MSEC) {
-		engine_skip(p->eng[who], due);
-		wait_skip(p);
-		return 0;
-	}
-	engine_pass(p->eng[who], 0);
-	return len;
+	return wait_gate(&p->way, data, len, arrived_ns, kept, path_plays(p, data, len));
 }
 
 /* the rest of what was taken off the line, from ok on, is kept back; false
  * without the memory for it */
 static bool path_keep(struct pbpath *p, const u8 *data, size_t ok, size_t len)
 {
-	struct pbwait *w = &p->wait;
-
-	if (!w->buf)
-		w->buf = vmalloc(p->decoder ? BUFSZ : RBUFSZ);
-	if (!w->buf)
-		return false;
-	memcpy(w->buf, data + ok, len - ok);
-	w->off = 0;
-	w->ns = p->line.out_ns;
-	w->end_ns = p->line.out_end_ns;
-	WRITE_ONCE(w->len, len - ok);
-	return true;
+	return wait_keep(&p->way, data, ok, len, p->decoder ? BUFSZ : RBUFSZ);
 }
 
 /*
@@ -5511,7 +5285,7 @@ static bool path_keep(struct pbpath *p, const u8 *data, size_t ok, size_t len)
 /* how far ahead of its time, 0 = not */
 static int live_early(const struct pbpath *live)
 {
-	int i, ms = min(nd[live->node].ms, AUTO_START_MS);
+	int i, ms = min(nd[live->node].d.ms, AUTO_START_MS);
 	bool open = false;
 
 	if (!live->steady || live->pace.buf || live->prebuffer_ms || live->wait.on ||
@@ -5542,7 +5316,7 @@ static void out_push(struct pbpath *live, const u8 *b, size_t len)
 		m = min_t(size_t, len - n, OUT_PIECE);
 		if (!line_push(&live->out, b + n, m,
 			       part_ns(live->took_ns, live->took_end_ns, n, len),
-			       nd[live->node].ms))
+			       nd[live->node].d.ms))
 			drop_note(live->node, DROP_LINE_FULL, 1, m,
 				  line_used(&live->out) >> 10, live->out.size >> 10);
 	}
@@ -5551,7 +5325,7 @@ static void out_push(struct pbpath *live, const u8 *b, size_t len)
 /* to the decoder with what has come due; a pace that took over finds it empty */
 static void out_due(struct dpath *dp, struct pbpath *live)
 {
-	int ms = live->pace.buf ? 0 : nd[live->node].ms;
+	int ms = live->pace.buf ? 0 : nd[live->node].d.ms;
 	size_t m;
 
 	while ((m = line_take(&live->out, (u8 *)dp->obuf, BUFSZ, now_ns(), ms)))
@@ -5561,8 +5335,8 @@ static void out_due(struct dpath *dp, struct pbpath *live)
 /* What goes on to the decoder next, into buf. Under the lock and rd_lock. */
 static size_t live_take(struct pbpath *live, u8 *buf)
 {
-	struct pbwait *w = &live->wait;
-	int early = live_early(live), ms = nd[live->node].ms;
+	struct dmxcsa_wait *w = &live->wait;
+	int early = live_early(live), ms = nd[live->node].d.ms;
 	size_t m, ok;
 
 	if (w->len) {
@@ -5584,14 +5358,14 @@ static size_t live_take(struct pbpath *live, u8 *buf)
 		/* still held, unless it was left out */
 		if (w->len)
 			return 0;
-		ms = nd[live->node].ms;
+		ms = nd[live->node].d.ms;
 		early = live_early(live);
 	}
 	/* the prebuffer: nothing goes before the first packets are that much
 	 * older than the delay, then all that is due; behind the pace it is the
 	 * pace's to hold, see pace_out() */
 	if (live->prebuffer_ms && !live->pace.buf &&
-	    line_ready(&live->line, now_ns(), nd[live->node].ms + live->prebuffer_ms, 1, 0))
+	    line_ready(&live->line, now_ns(), nd[live->node].d.ms + live->prebuffer_ms, 1, 0))
 		live->prebuffer_ms = 0;
 	if (live->prebuffer_ms && !live->pace.buf)
 		return 0;
@@ -5695,7 +5469,7 @@ static ssize_t tap_read(struct dpath *dp, struct pbpath *live, char *buf)
 	if (live && live->watch.on && !dp->nx)
 		tap_watch(live);
 	if (live && live->delayed &&
-	    !line_push(&live->line, buf, n, end, nd[dp->node].ms + live->prebuffer_ms +
+	    !line_push(&live->line, buf, n, end, nd[dp->node].d.ms + live->prebuffer_ms +
 		       (READ_ONCE(live->wait.len) ? MAX_DELAY_MS : 0)))
 		drop_note(dp->node, DROP_LINE_FULL, 1, n, line_used(&live->line) >> 10,
 			  live->line.size >> 10);
@@ -6270,7 +6044,7 @@ static void rdr_feed(int r, int node, const u8 *b, size_t n)
 		bool in;
 
 		mutex_lock(&dp->rd_lock);
-		in = line_push(&live->line, cbuf, m, now_ns(), nd[node].ms + live->prebuffer_ms);
+		in = line_push(&live->line, cbuf, m, now_ns(), nd[node].d.ms + live->prebuffer_ms);
 		mutex_unlock(&dp->rd_lock);
 		if (!in)
 			drop_note(node, DROP_LINE_FULL, 1, m, line_used(&live->line) >> 10,
@@ -6352,7 +6126,7 @@ static ssize_t rdr_through(struct file *f, char __user *ubuf, size_t len,
 			break;
 		rdr_feed(i, node, rbuf, chunk);
 		line_push(&p->line, rbuf, chunk, now_ns(),
-			  nd[node].ms + (p->wait.len ? MAX_DELAY_MS : 0));
+			  nd[node].d.ms + (p->wait.len ? MAX_DELAY_MS : 0));
 		off += chunk;
 	}
 
@@ -6362,7 +6136,7 @@ static ssize_t rdr_through(struct file *f, char __user *ubuf, size_t len,
 	 * read, same as the worker's OUT_BUDGET_MS round. */
 	start = now_ns();
 	while (out + TS_LEN <= len) {
-		struct pbwait *w = &p->wait;
+		struct dmxcsa_wait *w = &p->wait;
 		u8 *b = rbuf;
 		size_t m, ok;
 
@@ -6370,7 +6144,7 @@ static ssize_t rdr_through(struct file *f, char __user *ubuf, size_t len,
 			break;
 		if (w->len) {
 			/* kept back before: it goes first */
-			if (now_ns() - w->ns < (u64)nd[node].ms * NSEC_PER_MSEC)
+			if (now_ns() - w->ns < (u64)nd[node].d.ms * NSEC_PER_MSEC)
 				break;
 			b = w->buf + w->off;
 			m = min(w->len, len - out);
@@ -6380,7 +6154,7 @@ static ssize_t rdr_through(struct file *f, char __user *ubuf, size_t len,
 			w->len -= m;
 		} else {
 			m = line_take(&p->line, rbuf, min_t(size_t, len - out, RBUFSZ),
-				      now_ns(), nd[node].ms);
+				      now_ns(), nd[node].d.ms);
 			ok = m ? path_gate(p, rbuf, m, p->line.out_ns, false) : 0;
 			if (ok < m && path_keep(p, rbuf, ok, m)) {
 				m = ok;
@@ -8290,7 +8064,7 @@ static void ahead_claim(struct dpath *dp)
 	struct ahead *a;
 	int i;
 
-	if (!ahead_task || !READ_ONCE(ahead_on) || !nd[dp->node].automatic ||
+	if (!ahead_task || !READ_ONCE(ahead_on) || !nd[dp->node].d.automatic ||
 	    nd[dp->node].paths != 1)
 		return;
 	mutex_lock(&ahead_mtx);
@@ -8446,10 +8220,10 @@ static void ahead_take(struct dpath *dp)
 	if (a && live && live->delayed && !tap_up(dp)) {
 		ahead_read(a);
 		if (nd[dp->node].paths == 1) {
-			ms = ahead_fill(dp, live, a, nd[dp->node].ms);
+			ms = ahead_fill(dp, live, a, nd[dp->node].d.ms);
 			if (ms > 0) {
-				nd[dp->node].ms = min(ms, MAX_DELAY_MS);
-				nd[dp->node].ahead = nd[dp->node].ms;
+				nd[dp->node].d.ms = min(ms, MAX_DELAY_MS);
+				nd[dp->node].ahead = nd[dp->node].d.ms;
 			}
 		}
 		dp->nx = a->nx;
@@ -8983,9 +8757,9 @@ static void pathline_fill(struct pathline *l, struct pbpath *p, u64 now)
 	l->werrs = p->werrs;
 	l->dropped = p->dropped_base + (p->delayed ? p->line.dropped : 0);
 	l->since_ms = div_u64(now - p->start_ns, NSEC_PER_MSEC);
-	l->delay = nd[p->node].ms;
-	l->automatic = nd[p->node].automatic;
-	l->raises = nd[p->node].raises;
+	l->delay = nd[p->node].d.ms;
+	l->automatic = nd[p->node].d.automatic;
+	l->raises = nd[p->node].d.raises;
 	l->ahead = nd[p->node].ahead;
 	/* as userspace set it last; a dvr or nothing seen yet is no tuner */
 	i = READ_ONCE(foreign_src[p->node]);
@@ -9407,7 +9181,7 @@ static void service_fill(struct dmxcsa_service *v)
 		p->size_kb = live->line.size >> 10;
 		p->dropped = live->line.dropped;
 		p->held = FEED_STOPS_WITH_OWNER && READ_ONCE(dp->feed_held);
-		p->ahead = live->steady && !live->pace.buf && nd[dp->node].ms > EARLY_LAST_MS;
+		p->ahead = live->steady && !live->pace.buf && nd[dp->node].d.ms > EARLY_LAST_MS;
 		p->ahead_kb = line_used(&live->out) >> 10;
 	}
 	v->age_ns = now_ns() - zap_ns;
@@ -9435,10 +9209,10 @@ static void service_fill(struct dmxcsa_service *v)
 		if (!nd[i].paths)
 			continue;
 		o->node = i;
-		o->ms = nd[i].ms;
-		o->automatic = nd[i].automatic;
-		o->raises = nd[i].raises;
-		o->last_late = nd[i].last_late;
+		o->ms = nd[i].d.ms;
+		o->automatic = nd[i].d.automatic;
+		o->raises = nd[i].d.raises;
+		o->last_late = nd[i].d.last_late;
 		v->ndelay++;
 	}
 
@@ -9558,10 +9332,10 @@ static void since_fill(struct dmxcsa_since *s)
 	s->xdrop = st_xdrop;
 	s->unfed_shown = FEED_STOPS_WITH_OWNER;
 	s->unfed = st_unfed;
-	s->waits[0] = st_waits[0];
-	s->waits[1] = st_waits[1];
-	s->wait_ms[0] = st_wait_ms[0];
-	s->wait_ms[1] = st_wait_ms[1];
+	s->waits[0] = delay_waits[0];
+	s->waits[1] = delay_waits[1];
+	s->wait_ms[0] = delay_wait_ms[0];
+	s->wait_ms[1] = delay_wait_ms[1];
 	s->rd_reads = st_rd_reads;
 	s->rd_bytes = st_rd_bytes;
 	s->rd_fed = st_rd_fed;

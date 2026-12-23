@@ -38,6 +38,7 @@
 #include "dmxcsa.h"
 #include "status.h"
 #include "params.h"
+#include "delay.h"
 
 /* csa_kernel.c */
 struct dvbcsa_bs_pkt_buf *dmxcsa_buf_alloc(void);
@@ -677,17 +678,12 @@ static void fifo_put(const u8 *pkt)
 /* ---------------------------------------------------------- delay line */
 
 /*
- * The playback delay as main.c has it, for the one node here: what comes from
- * the tap waits on the line until it is due, a period whose word has not come
- * yet waits for it, and a late word raises an automatic delay. See main.c for
- * the reasons; what it does around its own clock and pace has no counterpart
- * here, the decoder keeps the live clock.
+ * The playback delay by the rules of delay.c, for the one node here: what
+ * comes from the tap waits on the line until it is due, a period whose word
+ * has not come yet waits for it, and a late word raises an automatic delay.
+ * What main.c does around its own clock and pace has no counterpart here, the
+ * decoder keeps the live clock.
  */
-#define AUTO_START_MS		100	/* small, so zapping stays quick */
-#define RAISE_MARGIN_MS		100
-#define LOOK_AHEAD_MS		1000	/* the parity has to have changed by then */
-#define WAIT_TELL_MS		20	/* shorter: only looked ahead, not waited */
-#define SKIP_MIN_MS		100	/* not worth a jump in the stream */
 #define OUT_PKTS		1024	/* taken off the line at once */
 /* full batches for the descrambler: what waits out the delay is opened while
  * it waits, a batch at a time, and goes out as it comes due, see live_early() */
@@ -695,14 +691,7 @@ static void fifo_put(const u8 *pkt)
 #define EARLY_LAST_MS		20	/* opened this long before it is due, full or not */
 #define OUT_PIECE		(16 * TS_LEN)
 
-static struct {
-	int ms;
-	bool automatic;
-	u64 raises;
-	int last_late;
-	u8 raised_cw[8];
-	u64 limits;
-} nd;
+static struct delay_node nd;
 /* the service came back: it keeps the delay it learned, as main.c's path does */
 static bool svc_same;
 static struct line line, out;		/* waiting for its time, opened ahead of it */
@@ -715,28 +704,11 @@ static size_t stage_n;
 static u64 stage_ns;
 #define RBUFSZ		(TS_LEN * 1024)	/* a reader's piece */
 
-struct cwait {
-	u8 *buf;			/* taken off the line, not to go out yet */
-	size_t off, len;
-	u64 ns, end_ns;			/* when it had arrived, its end */
-	bool on;
-	u64 since;
-	bool looked;			/* begun to look ahead, up to cur */
-	struct line_cur cur;
-	struct look look;
-};
-static struct cwait w;
+static struct dmxcsa_wait w;
 
-/* a way descrambled data goes: the decoder's, or a reader's */
-struct cpath {
-	struct engine **eng;
-	struct line *line;
-	struct cwait *w;
-	bool decoder;
-};
-static struct cpath tapp = { &eng, &line, &w, true };
-static u64 st_waits[2];			/* for a word: readers, decoders */
-static int st_wait_ms[2];
+/* the decoder's way for the delay's rules; a reader has one of its own */
+static const struct delay_ops cnxt_delay_ops;
+static struct delay_way tapp = { &line, &w, &nd, &eng, 1, TAP_UNIT_LAST, true, &cnxt_delay_ops };
 
 static u64 now_ns(void)
 {
@@ -745,24 +717,15 @@ static u64 now_ns(void)
 
 static void rdr_credit(int ms);
 
-/* what came of a late word, for /sys/module/dmxcsa/latecw */
-enum { LATE_RAISED, LATE_LIMIT, LATE_MAX };
-static void late_note(int parity, const u8 *cw, int late, int from, int to, int result);
+/* for /sys/module/dmxcsa/latecw */
+static void late_note(int node, int parity, const u8 *cw, int late, int from, int to, int result);
 
 /* a new service: the delay as the parameters have it now; the same one again
  * keeps what it learned */
 static void delay_start(void)
 {
-	int want = READ_ONCE(delay);
-
-	if (!svc_same) {
-		nd.automatic = want != 0;
-		nd.ms = want < 0 ? AUTO_START_MS : min(want, MAX_DELAY_MS);
-		nd.raises = 0;
-		nd.last_late = 0;
-		memset(nd.raised_cw, 0, sizeof(nd.raised_cw));
-		nd.limits = 0;
-	}
+	if (!svc_same)
+		delay_begin(&nd);
 	svc_same = false;
 	prebuffer_set = prebuffer_ms = clamp(READ_ONCE(prebuffer), 0, PREBUFFER_MAX_MS);
 	prebuffer_again = false;
@@ -796,227 +759,56 @@ static void delay_end(void)
 	stage_n = 0;
 }
 
-/*
- * What a late word measured is what the delay fell short by. Automatic covers
- * it in one step, up to the ceiling; a shortfall even the ceiling would not
- * cover is a word that went missing rather than late. Under the lock.
- */
+/* A late word raises the delay by the rules of delay.c; the prebuffer and the
+ * periods in flight follow here. Under the lock. */
 static void node_late(int late, int parity, const u8 *cw)
 {
-	int was = nd.ms, want;
+	int by;
 
 	/* a held word came late: the test has done its work */
 	if (READ_ONCE(held.left))
 		WRITE_ONCE(held.left, 0);
-	/* one late word, one raise */
-	if (nd.automatic && !memcmp(cw, nd.raised_cw, 8))
+	by = delay_late(&nd, tap_unit, late, parity, cw, late_note);
+	if (!by)
 		return;
-	nd.last_late = late;
-	/* with no delay at all a late word is what was asked for */
-	if (!nd.automatic)
-		return;
-
-	if (was + late > MAX_DELAY_MS) {
-		dmxcsa_event(DMXCSA_EV_LIMIT, tap_unit);
-		late_note(parity, cw, late, was, was, LATE_LIMIT);
-		if (++nd.limits <= 5 || !(nd.limits % 50))
-			say("demux%d: control word was %d ms late, more than the delay can take up; it stays at %d ms",
-			    tap_unit, late, was);
-		return;
-	}
-	want = was + late + max(late / 5, RAISE_MARGIN_MS);
-	if (want > MAX_DELAY_MS)
-		want = MAX_DELAY_MS;
-	if (want <= was) {
-		dmxcsa_event(DMXCSA_EV_LIMIT, tap_unit);
-		late_note(parity, cw, late, was, was, LATE_MAX);
-		if (++nd.limits <= 5 || !(nd.limits % 50))
-			say("demux%d: control word was %d ms late, the delay cannot grow past %d ms",
-			    tap_unit, late, was);
-		return;
-	}
-	nd.ms = want;
-	nd.raises++;
-	memcpy(nd.raised_cw, cw, 8);
-	dmxcsa_event(DMXCSA_EV_RAISED, tap_unit);
-	late_note(parity, cw, late, was, want, LATE_RAISED);
 	/* the late word broke the picture and the sound anyway: the prebuffer
 	 * the gap used up is laid in again in the same go */
 	if (prebuffer_set)
 		prebuffer_again = true;
-	say("demux%d: control word was %d ms late for a %d ms delay, raised to %d ms",
-	    tap_unit, late, was, want);
 	/* the gap moves the periods in flight along with it, the readers' too */
-	engine_credit(eng, want - was);
-	rdr_credit(want - was);
+	engine_credit(eng, by);
+	rdr_credit(by);
 }
 
-static void wait_over(struct cpath *p, const char *why)
-{
-	struct cwait *w = p->w;
-	int ms = (int)div_u64(now_ns() - w->since, NSEC_PER_MSEC);
 
-	w->on = false;
-	p->line->held_ms = 0;
-	if (ms < WAIT_TELL_MS)
-		return;
-	st_waits[p->decoder]++;
-	st_wait_ms[p->decoder] = max(st_wait_ms[p->decoder], ms);
-	if (debug)
-		say("demux%d: %s waited %d ms for its cw: %s", tap_unit,
-		    p->decoder ? "decoder" : "reader", ms, why);
+
+
+
+
+
+
+
+static void way_late(struct delay_way *v, int late, int parity, const u8 *cw)
+{
+	node_late(late, parity, cw);
 }
 
-/* what was held back too long to be played is left out */
-static void wait_skip(struct cpath *p)
+static const struct delay_ops cnxt_delay_ops = {
+	.late = way_late,
+};
+
+/* How much of what is due may go out, see wait_gate(): only the decoder's
+ * plays. Under the lock. */
+static size_t path_gate(struct delay_way *p, const u8 *data, size_t len, u64 arrived_ns, bool kept)
 {
-	size_t n = p->w->len + line_skip(p->line, now_ns(), nd.ms);
-
-	p->w->len = 0;
-	if (debug)
-		say("demux%d: %s goes on %zu KB further ahead", tap_unit,
-		    p->decoder ? "decoder" : "reader", n >> 10);
-}
-
-/* look through what is held back and what follows it: true where the word in
- * force opens it */
-static bool wait_look(struct cpath *p, int ahead_ms, bool *stray)
-{
-	struct cwait *w = p->w;
-	struct engine *e = *p->eng;
-	u8 pkt[TS_LEN];
-	size_t n;
-	u64 at;
-
-	if (!w->looked) {
-		w->looked = true;
-		memset(&w->look, 0, sizeof(w->look));
-		line_look_start(p->line, &w->cur);
-		for (n = w->off; n + TS_LEN <= w->off + w->len; n += TS_LEN)
-			if (engine_look(e, &w->look, w->buf + n))
-				return true;
-	}
-	while (!w->look.done && line_look(&w->cur, pkt, &at)) {
-		if (engine_look(e, &w->look, pkt))
-			return true;
-		if (!w->look.turned && at > w->ns + (u64)ahead_ms * NSEC_PER_MSEC) {
-			*stray = true;
-			break;
-		}
-	}
-	return false;
-}
-
-/* The word waited for came: true when nothing goes out yet. The decoder's. */
-static bool wait_came(u64 due)
-{
-	struct cpath *p = &tapp;
-
-	bool behind = now_ns() - due > (u64)SKIP_MIN_MS * NSEC_PER_MSEC, stray = false;
-	int parity;
-	u64 word = engine_waited(eng, &parity);
-	u8 cw[8];
-
-	if (!word) {
-		/* another service, or none */
-		if (behind)
-			wait_skip(p);
-		return behind;
-	}
-	w.looked = false;
-	if (wait_look(p, LOOK_AHEAD_MS, &stray)) {
-		if (word > due) {
-			int late = (int)div_u64(word - due, NSEC_PER_MSEC);
-
-			engine_cw(eng, parity, cw);
-			engine_lead_late(eng, parity, late);
-			node_late(late, parity, cw);
-		}
-		return now_ns() - w.ns < (u64)nd.ms * NSEC_PER_MSEC;
-	}
-	/* it does not open the period, or nothing in hand can tell */
-	if (w.look.misses < 2 || !behind)
-		return false;
-	engine_skip(eng, due);
-	wait_skip(p);
-	return true;
-}
-
-/* How much of what is due may go out. kept: it lies in w->buf, what may not go
- * out is kept back there first and then waited for. A reader does not play:
- * it is not held up for stray packets nor left to skip. Under the lock. */
-static size_t path_gate(struct cpath *p, const u8 *data, size_t len, u64 arrived_ns, bool kept)
-{
-	u64 due = arrived_ns + (u64)nd.ms * NSEC_PER_MSEC;
-	struct cwait *w = p->w;
-	struct engine *e = *p->eng;
-	int ahead = LOOK_AHEAD_MS;
-	bool stray = false;
-	size_t ok;
-
-	/* with the delay switched off a late word costs its period */
-	if (!nd.automatic)
-		return len;
-	ok = engine_gate(e, data, len, due);
-	if (ok) {
-		if (w->on) {
-			wait_over(p, "it came");
-			if (p->decoder && wait_came(due))
-				return 0;
-		}
-		return ok;
-	}
-	/* kept back first, then waited for */
-	if (!kept)
-		return 0;
-	if (!w->on) {
-		w->since = now_ns();
-		w->on = true;
-		w->looked = false;
-		p->line->held_ms = MAX_DELAY_MS;
-	}
-	/* what plays is not held up to tell stray packets: what the delay has in
-	 * hand has to do */
-	if (p->decoder)
-		ahead = clamp(nd.ms, AUTO_START_MS, LOOK_AHEAD_MS);
-	if (wait_look(p, ahead, &stray)) {
-		engine_pass(e, 0);
-		wait_over(p, "the one in force goes on");
-		return len;
-	}
-	if (stray) {
-		engine_pass(e, due);
-		wait_over(p, "stray packets, not a new period");
-		return len;
-	}
-	if (now_ns() - arrived_ns < (u64)MAX_DELAY_MS * NSEC_PER_MSEC)
-		return 0;
-	wait_over(p, "it did not come");
-	if (p->decoder && now_ns() - due > (u64)SKIP_MIN_MS * NSEC_PER_MSEC) {
-		engine_skip(e, due);
-		wait_skip(p);
-		return 0;
-	}
-	engine_pass(e, 0);
-	return len;
+	return wait_gate(p, data, len, arrived_ns, kept, p->decoder);
 }
 
 /* the rest of what was taken off the line, from ok on, is kept back; false
  * without the memory for it */
-static bool path_keep(struct cpath *p, const u8 *data, size_t ok, size_t len)
+static bool path_keep(struct delay_way *p, const u8 *data, size_t ok, size_t len)
 {
-	struct cwait *w = p->w;
-
-	if (!w->buf)
-		w->buf = vmalloc(p->decoder ? OUT_PKTS * TS_LEN : RBUFSZ);
-	if (!w->buf)
-		return false;
-	memcpy(w->buf, data + ok, len - ok);
-	w->off = 0;
-	w->ns = p->line->out_ns;
-	w->end_ns = p->line->out_end_ns;
-	w->len = len - ok;
-	return true;
+	return wait_keep(p, data, ok, len, p->decoder ? OUT_PKTS * TS_LEN : RBUFSZ);
 }
 
 /* how far ahead of its time, 0 = not: only while the word in force opens the
@@ -1921,8 +1713,8 @@ struct crdr {
 	char comm[TASK_COMM_LEN];
 	struct engine *eng;
 	struct line line;
-	struct cwait w;
-	struct cpath p;
+	struct dmxcsa_wait w;
+	struct delay_way p;
 	u64 reads, bytes;
 	int unit;			/* the demux unit it reads, -1 = not known */
 	u64 start_ns;			/* when it came up, as main.c's path */
@@ -2062,10 +1854,8 @@ static struct crdr *rdr_new(void *cbuf)
 	rdr[i].reads = rdr[i].bytes = 0;
 	rdr[i].tgid = current->tgid;
 	get_task_comm(rdr[i].comm, current);
-	rdr[i].p.eng = &rdr[i].eng;
-	rdr[i].p.line = &rdr[i].line;
-	rdr[i].p.w = &rdr[i].w;
-	rdr[i].p.decoder = false;
+	rdr[i].p = (struct delay_way){ &rdr[i].line, &rdr[i].w, &nd, &rdr[i].eng, 1, tap_unit, false,
+				       &cnxt_delay_ops };
 	if (debug)
 		say("demux%d: reader %s/%d gets the clear stream", rdr[i].unit, rdr[i].comm,
 		    rdr[i].tgid);
@@ -2142,7 +1932,7 @@ static void rdr_through(void *cbuf, u8 __user *ubuf, size_t len, size_t done,
 	 * What is left goes out on the next read. */
 	start = now_ns();
 	while (out + TS_LEN <= len) {
-		struct cwait *w = &r->w;
+		struct dmxcsa_wait *w = &r->w;
 		u8 *b = rdbuf;
 		size_t m, ok;
 
@@ -3044,7 +2834,7 @@ static int svc_ecm(char *b, size_t size, u16 sid, const char *sep)
 }
 
 /* under the lock */
-static void late_note(int parity, const u8 *cw, int late, int from, int to, int result)
+static void late_note(int node, int parity, const u8 *cw, int late, int from, int to, int result)
 {
 	struct dmxcsa_who w;
 
@@ -4162,10 +3952,10 @@ static void since_fill(struct dmxcsa_since *s, const struct totals *t)
 	s->writes = t->writes;
 	s->werrs = t->werrs;
 	s->werr_last = st_werr_last;
-	s->waits[0] = st_waits[0];
-	s->waits[1] = st_waits[1];
-	s->wait_ms[0] = st_wait_ms[0];
-	s->wait_ms[1] = st_wait_ms[1];
+	s->waits[0] = delay_waits[0];
+	s->waits[1] = delay_waits[1];
+	s->wait_ms[0] = delay_wait_ms[0];
+	s->wait_ms[1] = delay_wait_ms[1];
 	s->rd_reads = st_rd_reads;
 	s->rd_bytes = st_rd_bytes;
 }
