@@ -7857,7 +7857,8 @@ struct stats {
 	u64 moved, back, carried, stc, restarts, fcc_taken;
 	u64 tap_ovf, tap_cc, tap_again, tap_split;
 	u64 pace_late, pace_close, pace_rebase, pace_drop;
-	u64 cpu_worker, cpu_reader;	/* ns our threads ran */
+	u64 cpu_worker, cpu_reader;	/* ns our threads ran, the worker's with
+					 * what readers descrambled in their reads */
 };
 
 /* the time a set of our threads ran, as the scheduler counts it */
@@ -7942,7 +7943,7 @@ static void stats_take(struct stats *s)
 	s->pace_rebase = st_pace_rebase;
 	s->pace_drop = st_pace_drop;
 	s->pace_close = st_pace_close;
-	s->cpu_worker = threads_ns(worker);
+	s->cpu_worker = threads_ns(worker) + READ_ONCE(st_foreign_ns);
 	s->cpu_reader = threads_ns(reader);
 }
 

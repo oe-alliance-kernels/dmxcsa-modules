@@ -762,12 +762,41 @@ static void show_cpufreq(struct seq_file *m)
 	seq_puts(m, "\n");
 }
 
+/*
+ * Descrambling a reader does in its own read (see engine_descramble()), in
+ * tenths of a percent of all cores: taken anew once a second has gone by
+ * since the last time, the value of then shown in between.
+ */
+static u32 foreign_load(void)
+{
+	static DEFINE_SPINLOCK(fl_lock);
+	static u64 at, ns;
+	static u32 load;
+	u64 now = ktime_get_ns(), f = READ_ONCE(st_foreign_ns);
+	u32 ret;
+
+	spin_lock(&fl_lock);
+	if (at && now - at >= NSEC_PER_SEC)
+		load = (u32)div64_u64((f - ns) * 1000, (now - at) * num_online_cpus());
+	if (!at || now - at >= NSEC_PER_SEC) {
+		at = now;
+		ns = f;
+	}
+	ret = load;
+	spin_unlock(&fl_lock);
+	return ret;
+}
+
 static void show_load(struct seq_file *m)
 {
-	u32 w = 0, r = 0, t;
+	u32 w = 0, r = 0, f, t;
 	unsigned int cores = num_online_cpus();
 
 	be->load(&w, &r);
+	/* a reader's descrambling is the worker's work done elsewhere */
+	f = foreign_load();
+	if (w || r)
+		w += f;
 	t = w + r;
 	label(m, "load");
 	seq_printf(m, "%u.%u %% of %u core%s (worker %u.%u, tap reader %u.%u)\n",
@@ -779,7 +808,8 @@ static void show_since(struct seq_file *m, const struct dmxcsa_since *s)
 	seq_puts(m, "\nsince load: ");
 	seq_age(m, s->age_ns);
 	seq_printf(m, ", %llu service%s", s->services, s->services == 1 ? "" : "s");
-	seq_cpu(m, s->worker_ns, s->reader_ns, s->age_ns);
+	/* readers descramble in their reads in every backend: counted here, once */
+	seq_cpu(m, s->worker_ns + READ_ONCE(st_foreign_ns), s->reader_ns, s->age_ns);
 	seq_putc(m, '\n');
 
 	label(m, "packets");

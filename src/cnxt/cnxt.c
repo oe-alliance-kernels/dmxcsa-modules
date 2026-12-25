@@ -220,6 +220,8 @@ struct totals {
 	u64 reads, bytes, writes, werrs, tap_ovf, tap_cc, tap_split, tap_again;
 };
 static struct totals tot, tot_base;
+static u64 foreign_base;		/* st_foreign_ns at service start, so "this
+					 * service" counts reader-path time too */
 static u64 load_ns, sess_ns;
 static int last_fe = -1, sess_fe = -1;	/* see cap_fe() */
 static u64 st_ioctl, st_ioctl_known, st_tap_readd;
@@ -1193,6 +1195,7 @@ static void hand_back(const char *why)
 static void service_start(void)
 {
 	tot_base = tot;
+	foreign_base = READ_ONCE(st_foreign_ns);
 	sess_ns = local_clock();
 	sess_fe = READ_ONCE(last_fe);
 	st_tap_gap = -1;
@@ -3311,7 +3314,8 @@ static void service_fill(struct dmxcsa_service *v, const struct totals *now)
 	d.pes_bad = now->pes_bad - tot_base.pes_bad;
 	d.cw[0] = now->cw[0] - tot_base.cw[0];
 	d.cw[1] = now->cw[1] - tot_base.cw[1];
-	d.cpu_ns = now->cpu_ns - tot_base.cpu_ns;
+	d.cpu_ns = now->cpu_ns - tot_base.cpu_ns +
+		   READ_ONCE(st_foreign_ns) - foreign_base;
 	d.reads = now->reads - tot_base.reads;
 	d.bytes = now->bytes - tot_base.bytes;
 	d.writes = now->writes - tot_base.writes;

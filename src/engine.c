@@ -1080,7 +1080,27 @@ void engine_skip(struct engine *e, u64 due_ns)
 	e->skipped = true;
 }
 
+/* ns spent descrambling in a reader's own context, outside our threads */
+u64 st_foreign_ns;
+
+static void engine_run(struct engine *e, u8 *data, size_t len, bool keep_unopened);
+
+/* A reader such as enigma2's own tap of the picture descrambles in its read,
+ * on its own time: that is counted here, for the load line. */
 void engine_descramble(struct engine *e, u8 *data, size_t len, bool keep_unopened)
+{
+	u64 t;
+
+	if (current->flags & PF_KTHREAD) {
+		engine_run(e, data, len, keep_unopened);
+		return;
+	}
+	t = ktime_get_ns();
+	engine_run(e, data, len, keep_unopened);
+	st_foreign_ns += ktime_get_ns() - t;
+}
+
+static void engine_run(struct engine *e, u8 *data, size_t len, bool keep_unopened)
 {
 	struct slot *s = &slots[e->slot];
 	size_t i;

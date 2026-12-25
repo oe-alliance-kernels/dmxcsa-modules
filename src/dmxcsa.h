@@ -350,6 +350,7 @@ extern u64 st_pes_ok, st_pes_bad;
 /* packets a path took from another that had descrambled them, and those it
  * descrambled itself while two shared */
 extern u64 st_memo_hit, st_memo_miss;
+extern u64 st_foreign_ns;
 /* where the time went since load, in ns: reading the tap, checking what came
  * and putting it on the line, taking it off, going through the packets, the
  * descrambling itself, the decoder's writes */
