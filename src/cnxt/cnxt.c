@@ -191,6 +191,11 @@ static bool dma_on;
 /* live video decoder handle and channels, from neutrino's zap */
 static void *live_dec;
 static void *live_vch, *live_vbuf, *last_flush;
+/* when neutrino's picture in picture decodes the service that needs csa-alt
+ * (main picture is hardware-descrambled, pip is on the scrambled service), the
+ * main decoder's buffer holds no descrambled service to key off. We follow
+ * the pip decoder's buffer too and switch to it when the main one has none. */
+static void *pip_dec, *pip_vbuf;
 static u32 nt9[8];			/* neutrino's own live sync mode */
 static bool nt9_have;
 
@@ -1205,22 +1210,42 @@ static void service_start(void)
 	tap_once = false;
 }
 
+/* look for a descrambled service writing into buf; -1 if none. */
+static int find_in_buf(void *buf)
+{
+	u32 who = 0;
+	int i;
+
+	if (!buf)
+		return -1;
+	if (p_cbuf_who(buf, 1, &who) || !who || who == (u32)(unsigned long)vid_ch)
+		return -1;
+	for (i = 0; i < pidmap_n; i++)
+		if (pidmap[i].ch == (void *)(unsigned long)who && pidmap[i].on)
+			return i;
+	return -1;
+}
+
 /* find out what neutrino plays; the tap runs only once control words come */
 static void session_poll(void)
 {
-	u32 who = 0;
 	int i;
 
 	tap_route_check();
 	if (!sess) {
 		if (!vrun || !live_vbuf || !live_dec)
 			return;
-		if (p_cbuf_who(live_vbuf, 1, &who) || !who || who == (u32)(unsigned long)vid_ch)
-			return;
-		for (i = 0; i < pidmap_n; i++)
-			if (pidmap[i].ch == (void *)(unsigned long)who && pidmap[i].on)
-				break;
-		if (i == pidmap_n)
+		i = find_in_buf(live_vbuf);
+		/* main's buffer carries no csa-alt service: try the pip decoder's
+		 * (main picture is hw-descrambled, pip is the scrambled one) */
+		if (i < 0 && pip_vbuf && pip_dec) {
+			i = find_in_buf(pip_vbuf);
+			if (i >= 0) {
+				live_dec = pip_dec;
+				live_vbuf = pip_vbuf;
+			}
+		}
+		if (i < 0)
 			return;
 		live_vch = pidmap[i].ch;
 		vpid = pidmap[i].pid;
@@ -2613,10 +2638,18 @@ static int cap_dec(struct kprobe *p, struct pt_regs *regs)
 		memcpy(nt9, (void *)regs->ARM_r2, sizeof(nt9));
 		nt9_have = true;
 	}
-	live_dec = (void *)regs->ARM_r0;
-	/* neutrino flushes the decoder's video buffer right before unit 1 */
-	if (!swapped && regs->ARM_r1 == 1 && last_flush)
-		live_vbuf = last_flush;
+	/* neutrino flushes the decoder's video buffer right before unit 1 for
+	 * the main picture and before unit 2 for picture in picture */
+	if (regs->ARM_r1 == 1) {
+		live_dec = (void *)regs->ARM_r0;
+		if (!swapped && last_flush)
+			live_vbuf = last_flush;
+	} else if (regs->ARM_r1 == 2 && last_flush) {
+		pip_dec = (void *)regs->ARM_r0;
+		pip_vbuf = last_flush;
+	} else {
+		live_dec = (void *)regs->ARM_r0;
+	}
 	return 0;
 }
 
