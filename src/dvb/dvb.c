@@ -3300,7 +3300,9 @@ static void clock_back(struct dpath *dp, struct pbpath *live)
 		c.pcr = to;
 		r = dmx_call(dp->stc, AML_SET_CLOCK, &c);
 	}
-	if (r || debug)
+	/* -ENODATA is the normal case on boards whose demux holds the clock
+	 * (gtxcombo): it reseeds itself once data flows again, no need to warn */
+	if ((r && r != -ENODATA) || debug)
 		say("demux%d: clock set back by %d ms (%ld)", live->node, ms, r);
 }
 
