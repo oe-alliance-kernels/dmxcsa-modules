@@ -32,6 +32,7 @@
  */
 
 #include <linux/module.h>
+#include <linux/poll.h>
 #include <linux/kernel.h>
 #include <linux/ctype.h>
 #include <linux/kallsyms.h>
@@ -407,6 +408,40 @@ struct cahook {
 static struct cahook cah[MAX_CA];
 static int ncah;
 static atomic_t ca_inflight = ATOMIC_INIT(0);
+static bool load_stop;		/* the module is on its way out */
+
+/*
+ * A call that reads may wait in the driver for good, and it returns through the
+ * hook it came in by. It holds the module while it is there: an unload is
+ * refused then, instead of taking the code away under it. On HiSilicon a reader
+ * sits in one on every decoder, always.
+ */
+static bool call_hold(bool waits)
+{
+	return waits && try_module_get(THIS_MODULE);
+}
+
+static void call_drop(bool held)
+{
+	if (held)
+		module_put(THIS_MODULE);
+}
+
+/* The hooks are off. What came in before is let out, however long it takes:
+ * the code goes away after this. */
+static void calls_wait(atomic_t *calls, const char *what)
+{
+	int waited = 0;
+
+	while (atomic_read(calls)) {
+		msleep(100);
+		if (++waited == 100)
+			pr_warn("dmxcsa: the unload waits for %d %s calls\n",
+				atomic_read(calls), what);
+	}
+	msleep(20);	/* from the count to the return */
+}
+
 static int last_ca_id = -1;	/* node the last ca ioctl came in on */
 
 /* fast channel change, further down: a picture waits for its decoder file */
@@ -520,12 +555,13 @@ static bool av_on_shadow(int id);
 static long av_ioctl_hook(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	struct avdev *a = av_of(f);
-	bool locked;
+	bool locked, held;
 	long ret;
 
 	if (!a)
 		return -ENODEV;
 	atomic_inc(&av_inflight);
+	held = call_hold(_IOC_DIR(cmd) & _IOC_READ);
 	/* only what changes the decoder waits for our restart. A call that
 	 * reads may block for good: on some drivers a userspace reader sits in
 	 * one on every decoder, waiting for the next command - holding the lock there
@@ -547,6 +583,7 @@ static long av_ioctl_hook(struct file *f, unsigned int cmd, unsigned long arg)
 		if ((cmd == VIDEO_PLAY || cmd == AUDIO_PLAY) && av_on_shadow(a->id))
 			nx_clock(a->fops->owner);
 	}
+	call_drop(held);
 	atomic_dec(&av_inflight);
 	return ret;
 }
@@ -1620,11 +1657,13 @@ static long ca_hook(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	struct cahook *h = cah_of(f);
 	long ret = 0;
+	bool held;
 
 	if (!h || !h->orig)
 		return -ENOTTY;
 
 	atomic_inc(&ca_inflight);
+	held = call_hold(_IOC_DIR(cmd) & _IOC_READ);
 	last_ca_id = h->id;
 	ca_seen(h->id, cmd, arg);
 	if (!keep_from_hw(h, f, cmd, arg)) {
@@ -1633,6 +1672,7 @@ static long ca_hook(struct file *f, unsigned int cmd, unsigned long arg)
 			ca_trace(h->id, cmd, arg, "hw", ret);
 	} else if (debug >= 3)
 		ca_trace(h->id, cmd, arg, "held", 0);
+	call_drop(held);
 	atomic_dec(&ca_inflight);
 	return ret;
 }
@@ -5906,10 +5946,36 @@ static bool shr_ioctl(struct file *f, unsigned int cmd, unsigned long arg, long 
 	return true;
 }
 
+#define READ_WAIT_MS	2000	/* then the driver does the waiting */
+
+/*
+ * A blocking reader waits for its data here and not in the driver, where the
+ * unload could neither end the wait nor go on under it: the teletext reader of
+ * enigma2 is in one nearly all the time. What a driver does not report through
+ * its poll - a filter not started, one stopped with data left - goes in after a
+ * while and is answered there. 0: go in.
+ */
+static int dmx_read_wait(struct file *f)
+{
+	unsigned long end = jiffies + msecs_to_jiffies(READ_WAIT_MS);
+
+	while (f->f_op->poll && time_before(jiffies, end)) {
+		if ((__force unsigned int)f->f_op->poll(f, NULL) &
+		    (POLLIN | POLLPRI | POLLERR | POLLHUP))
+			break;
+		if (READ_ONCE(load_stop))
+			return -EINTR;
+		if (signal_pending(current))
+			return -ERESTARTSYS;
+		msleep_interruptible(10);
+	}
+	return 0;
+}
+
 static ssize_t dmx_read_hook(struct file *f, char __user *ubuf, size_t len,
 			     loff_t *pos)
 {
-	bool pending, ts = shr_ts(f);
+	bool pending, held, waits = !(f->f_flags & O_NONBLOCK), ts = shr_ts(f);
 	ssize_t ret;
 
 	/* a tap is read in whole packets: what comes out of a path is, and a
@@ -5919,7 +5985,18 @@ static ssize_t dmx_read_hook(struct file *f, char __user *ubuf, size_t len,
 
 	atomic_inc(&dmx_inflight);
 	for (;;) {
+		if (waits) {
+			ret = dmx_read_wait(f);
+			if (ret)
+				break;
+		}
+		held = call_hold(waits);
+		if (waits && !held) {	/* on its way out: not in there now */
+			ret = -EINTR;
+			break;
+		}
 		ret = dmx_read_orig(f, ubuf, len, pos);
+		call_drop(held);
 		if (ts && ret > 0)
 			shr_unmap(f, ubuf, ret);
 		else if (ret > 0) {
@@ -5928,7 +6005,7 @@ static ssize_t dmx_read_hook(struct file *f, char __user *ubuf, size_t len,
 		}
 		ret = rdr_through(f, ubuf, len, ret, &pending);
 		/* a blocking reader waits until something is due */
-		if (ret != -EAGAIN || (f->f_flags & O_NONBLOCK) || !pending)
+		if (ret != -EAGAIN || !waits || !pending)
 			break;
 		if (signal_pending(current)) {
 			ret = -ERESTARTSYS;
@@ -6768,7 +6845,7 @@ static int hook_dmx(void)
 
 static void unhook_dmx(void)
 {
-	int i, busy_calls, waited = 0;
+	int i;
 
 	if (!n_dmx_fops)
 		return;
@@ -6784,17 +6861,7 @@ static void unhook_dmx(void)
 			pr_err("dmxcsa: demux hooks %d are no longer ours\n", i);
 		}
 	}
-
-	do {
-		busy_calls = atomic_read(&dmx_inflight);
-		if (!busy_calls)
-			break;
-		msleep(100);
-		waited++;
-	} while (waited < 100);
-
-	if (busy_calls)
-		pr_err("dmxcsa: unloaded with %d demux calls in flight\n", busy_calls);
+	calls_wait(&dmx_inflight, "demux");
 }
 
 /* ------------------------------------------------- fast channel change */
@@ -7824,7 +7891,7 @@ static void hook_fcc(void)
 
 static void unhook_fcc(void)
 {
-	int i, n = n_fcc_fops, waited = 0;
+	int i, n = n_fcc_fops;
 
 	for (i = 0; i < n; i++) {
 		if (fcc_fops[i]->unlocked_ioctl == fcc_ioctl_hook) {
@@ -7832,8 +7899,7 @@ static void unhook_fcc(void)
 			fcc_fops[i]->release = fcc_release_orig;
 		}
 	}
-	while (atomic_read(&fcc_inflight) && waited++ < 100)
-		msleep(100);
+	calls_wait(&fcc_inflight, "fcc");
 	n_fcc_fops = 0;		/* no more work queued */
 	cancel_delayed_work_sync(&fcc_dwork);
 	mutex_lock(&fcc_mtx);
@@ -7883,7 +7949,6 @@ static void load_work_fn(struct work_struct *w);
 static DECLARE_DELAYED_WORK(load_dwork, load_work_fn);
 static u64 tick_ns, load_worker_ns, load_reader_ns;	/* at the last tick */
 static u32 load_worker, load_reader;	/* tenths of a percent, the last second */
-static bool load_stop;
 
 static void load_work_fn(struct work_struct *w)
 {
@@ -9148,7 +9213,7 @@ static int hook_av_nodes(void)
 
 static void unhook_av_nodes(void)
 {
-	int i, j, waited = 0;
+	int i, j;
 
 	for (i = 0; i < nav; i++) {
 		struct file_operations *fo = av[i].fops;
@@ -9165,13 +9230,12 @@ static void unhook_av_nodes(void)
 			pr_err("dmxcsa: decoder hook %d is no longer ours\n", i);
 		}
 	}
-	while (atomic_read(&av_inflight) && waited++ < 100)
-		msleep(100);
+	calls_wait(&av_inflight, "decoder");
 }
 
 static void unhook_ca_nodes(void)
 {
-	int i, busy, waited = 0;
+	int i;
 
 	for (i = 0; i < ncah; i++) {
 		if (!cah[i].fops)
@@ -9181,17 +9245,7 @@ static void unhook_ca_nodes(void)
 		else
 			pr_err("dmxcsa: ca hook %d is no longer ours\n", i);
 	}
-
-	do {
-		busy = atomic_read(&ca_inflight);
-		if (!busy)
-			break;
-		msleep(100);
-		waited++;
-	} while (waited < 100);
-
-	if (busy)
-		pr_err("dmxcsa: unloaded with %d ca calls in flight\n", busy);
+	calls_wait(&ca_inflight, "ca");
 }
 
 static int __init dmxcsa_init(void)
