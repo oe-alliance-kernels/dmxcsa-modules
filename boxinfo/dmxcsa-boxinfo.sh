@@ -167,6 +167,15 @@ else
 	echo "(no oscam.version - oscam not running?)"
 fi
 
+echo "== streamrelay"
+# services on enigma2's whitelist play over the softcam's StreamRelay, which
+# descrambles them itself: dmxcsa gets nothing to do for them
+if [ -e /etc/enigma2/whitelist_streamrelay ]; then
+	echo "/etc/enigma2/whitelist_streamrelay present"
+else
+	echo "/etc/enigma2/whitelist_streamrelay absent"
+fi
+
 echo "== ecm"
 # current service descrambling proof - CAID shows CSA-ALT, cw present/none shows CWs flow.
 # privacy: never print the server (from:), the reader or the CW values.

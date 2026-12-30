@@ -93,6 +93,10 @@ static const Elf_Sym *mod_syms(struct module *m, unsigned int *n, const char **s
 }
 #endif
 
+#define F_MIN		200	/* functions a Nexus module has at least */
+#define CALLS_MAX	256	/* calls of one function looked at */
+
+#ifndef DMXCSA_RECPUMP
 /* the named driver's recpump implementations, in their order, and their sizes */
 enum {
 	C_GETBUFAPI, C_WRITECOMPLETE, C_START_PART, C_PSTART, C_GETDEFOPEN,
@@ -142,9 +146,47 @@ static const u32 open_defaults[][2] = { { 0x0c, 12 }, { 0x10, 0x2f000 }, { 0x14,
 /* and NEXUS_PidChannel_GetDefaultSettings */
 static const u32 pc_defaults[][2] = { { 0x04, 0xffffffff }, { 0x0c, 1 }, { 0x0d, 1 }, { 0x14, 1 } };
 
-#define F_MIN		200	/* functions a Nexus module has at least */
 #define WRAP_MAX	160	/* the size of a public function, at most */
-#define CALLS_MAX	256	/* calls of one function looked at */
+#else
+/*
+ * The mips drivers (et9x00 and its kin) carry an older Nexus within the driver
+ * module: the same functions without a lock or a count around them, so there
+ * is no public one apart from its implementation. Twenty lie together in their
+ * source order.
+ */
+enum {
+	C_GETDEFOPEN, C_GETDEFSET, C_GETSETTINGS, C_SETSETTINGS, C_START,
+	C_STOPDATA, C_STOP, C_GETDEFADDPID, C_ADDPID, C_GETBUF, C_READCOMPLETE,
+	C_GETINDEX, C_INDEXCOMPLETE, C_STATUS, C_GETDEFTPIT, C_SETTPIT, C_RMPID,
+	C_RMALL, C_CLOSE, C_OPEN, C_N
+};
+
+static const u16 csize[C_N] = {
+	116, 108, 48, 156, 100, 216, 72, 68, 804, 16, 16, 16, 16, 268, 60, 540,
+	348, 72, 376, 1164,
+};
+
+static const u8 cedge[][2] = {
+	{ C_STOP, C_STOPDATA }, { C_ADDPID, C_GETDEFADDPID },
+	{ C_RMALL, C_RMPID }, { C_RMPID, C_SETTPIT }, { C_CLOSE, C_STOP },
+	{ C_CLOSE, C_RMALL }, { C_OPEN, C_GETDEFOPEN },
+	{ C_OPEN, C_GETDEFSET }, { C_OPEN, C_SETSETTINGS }, { C_OPEN, C_CLOSE },
+};
+
+/* they take a pid channel's defaults for no settings, so that one is not
+ * looked for */
+static const s8 cpublic[NXF_N] = {
+	[NXF_GETDEFOPEN] = C_GETDEFOPEN, [NXF_OPEN] = C_OPEN,
+	[NXF_GETSETTINGS] = C_GETSETTINGS, [NXF_SETSETTINGS] = C_SETSETTINGS,
+	[NXF_PCGETDEF] = -1, [NXF_PCOPEN] = -1, [NXF_PCCLOSE] = -1,
+	[NXF_ADDPC] = C_ADDPID, [NXF_RMPC] = C_RMPID, [NXF_START] = C_START,
+	[NXF_STOP] = C_STOP, [NXF_REMOVEALL] = C_RMALL, [NXF_CLOSE] = C_CLOSE,
+	[NXF_GETBUF] = C_GETBUF, [NXF_READCOMPLETE] = C_READCOMPLETE,
+};
+
+/* alignment, dataReadyThreshold and atom size, one word earlier than later on */
+static const u32 open_defaults[][2] = { { 0x04, 12 }, { 0x08, 0x2f000 }, { 0x0c, 0x1000 } };
+#endif
 
 struct nfn {
 	unsigned long a;
@@ -157,11 +199,11 @@ struct nscan {
 	int n;
 	int *cs_off, *cs;	/* the functions each one calls */
 	int *cr_off, *cr;	/* and its callers */
-	int lock, stats;
+	int lock, stats;	/* arm only */
 	unsigned long ro_lo, ro_hi;	/* the module's constants */
 	int c[C_N];		/* the cluster */
 	const char *why;	/* none: nothing of Nexus in it, nothing to say */
-	char missing[320];	/* the public functions not found */
+	char missing[320];	/* the public functions not found, arm only */
 };
 
 /* a name as these drivers hash them: __ and six hex digits */
@@ -212,13 +254,68 @@ static int fn_idx(const struct nscan *s, unsigned long a)
 	return -1;
 }
 
+/* t among the n functions at out, once */
+static int fn_add(int *out, int n, int t)
+{
+	int j;
+
+	for (j = 0; j < n; j++)
+		if (out[j] == t)
+			return n;
+	if (n < CALLS_MAX)
+		out[n++] = t;
+	return n;
+}
+
+#ifdef DMXCSA_RECPUMP
+#define MI_OP(x)	((x) >> 26)
+#define MI_RS(x)	(((x) >> 21) & 31)
+#define MI_RT(x)	(((x) >> 16) & 31)
+#define MI_RD(x)	(((x) >> 11) & 31)
+#define MI_IMM(x)	((long)(s16)(x))
+enum { OP_J = 2, OP_JAL, OP_ADDIU = 9, OP_ANDI = 12, OP_ORI, OP_LUI = 15, OP_SW = 43 };
+
+/* the functions i names, each once: a module calls them by their whole
+ * address, made of a lui and an addiu, or by a jump */
+static int fn_calls(const struct nscan *s, int i, int *out)
+{
+	const struct nfn *f = &s->f[i];
+	const u32 *w = (const u32 *)f->a;
+	u32 hi[32] = { 0 }, known = 0, k;
+	int n = 0, t;
+
+	for (k = 0; k < f->size / 4; k++) {
+		u32 x = w[k], op = MI_OP(x);
+		unsigned long to = 0;
+
+		if (op == OP_LUI) {
+			hi[MI_RT(x)] = x << 16;
+			known |= 1u << MI_RT(x);
+			continue;
+		}
+		if (op == OP_ADDIU && (known & (1u << MI_RS(x))))
+			to = (u32)(hi[MI_RS(x)] + MI_IMM(x));
+		else if (op == OP_J || op == OP_JAL)
+			to = ((f->a + k * 4 + 4) & 0xf0000000) | ((x & 0x3ffffff) << 2);
+		t = to ? fn_idx(s, to) : -1;
+		if (t >= 0 && t != i)
+			n = fn_add(out, n, t);
+		/* what is written to no longer holds the upper half */
+		if (!op)
+			known &= ~(1u << MI_RD(x));
+		else if ((op >= 8 && op < 16) || (op >= 32 && op < 40))
+			known &= ~(1u << MI_RT(x));
+	}
+	return n;
+}
+#else
 /* the functions i branches to, each once: bl and b to another one's start */
 static int fn_calls(const struct nscan *s, int i, int *out)
 {
 	const struct nfn *f = &s->f[i];
 	const u32 *w = (const u32 *)f->a;
 	u32 k, nw = f->size / 4;
-	int n = 0, j, t;
+	int n = 0, t;
 
 	for (k = 0; k < nw; k++) {
 		u32 insn = w[k];
@@ -232,13 +329,11 @@ static int fn_calls(const struct nscan *s, int i, int *out)
 		t = fn_idx(s, to);
 		if (t < 0 || t == i)
 			continue;
-		for (j = 0; j < n && out[j] != t; j++)
-			;
-		if (j == n && n < CALLS_MAX)
-			out[n++] = t;
+		n = fn_add(out, n, t);
 	}
 	return n;
 }
+#endif
 
 static bool calls(const struct nscan *s, int i, int t)
 {
@@ -250,13 +345,49 @@ static bool calls(const struct nscan *s, int i, int t)
 	return false;
 }
 
+#ifndef DMXCSA_RECPUMP
 static int ncallers(const struct nscan *s, int i)
 {
 	return s->cr_off[i + 1] - s->cr_off[i];
 }
 
+#endif
+
 /* the values a function stores at offsets of what it is handed, as far as a
  * straight read of its moves and stores tells */
+#ifdef DMXCSA_RECPUMP
+static bool stores_hold(const struct nfn *f, const u32 (*want)[2], int nwant)
+{
+	const u32 *w = (const u32 *)f->a;
+	u32 reg[32] = { 0 }, known = 1, k;	/* register 0 is always 0 */
+	u32 have = 0;
+	int i;
+
+	for (k = 0; k < f->size / 4; k++) {
+		u32 x = w[k], op = MI_OP(x), rs = MI_RS(x), rt = MI_RT(x);
+
+		if (op == OP_LUI) {
+			reg[rt] = x << 16;
+			known |= 1u << rt;
+		} else if ((op == OP_ADDIU || op == OP_ORI) && (known & (1u << rs))) {
+			reg[rt] = op == OP_ORI ? reg[rs] | (x & 0xffff) :
+						 (u32)(reg[rs] + MI_IMM(x));
+			known |= 1u << rt;
+		} else if (op == OP_SW && rs != 29 && (known & (1u << rt))) {
+			for (i = 0; i < nwant; i++)
+				if (want[i][0] == (u32)MI_IMM(x) && want[i][1] == reg[rt])
+					have |= 1u << i;
+		} else if (!op) {
+			known &= ~(1u << MI_RD(x));
+		} else if ((op >= 8 && op < 16) || (op >= 32 && op < 40)) {
+			known &= ~(1u << rt);
+		}
+		known |= 1;
+		reg[0] = 0;
+	}
+	return have == (1u << nwant) - 1;
+}
+#else
 static bool stores_hold(const struct nfn *f, const u32 (*want)[2], int nwant)
 {
 	const u32 *w = (const u32 *)f->a;
@@ -313,6 +444,7 @@ static bool stores_hold(const struct nfn *f, const u32 (*want)[2], int nwant)
 			found++;
 	return found == nwant;
 }
+#endif
 
 /* the module's functions, by address */
 static bool scan_symbols(struct nscan *s, struct module *mod)
@@ -404,6 +536,7 @@ fail:
 	return false;
 }
 
+#ifndef DMXCSA_RECPUMP
 /*
  * The api's lock and unlock: what the small callers of the recpump's
  * implementations call most, the public functions as Nexus builds them. One
@@ -474,6 +607,8 @@ static int wrapper_of(const struct nscan *s, int im)
 	return w;
 }
 
+#endif
+
 /* the recpump implementations: the one place their sizes line up */
 static bool find_cluster(struct nscan *s)
 {
@@ -484,8 +619,14 @@ static bool find_cluster(struct nscan *s)
 		u64 cost = 0;
 		bool ok = true;
 
-		if (s->f[w + C_GETBUFWRAP].size > 16 || s->f[w + C_READCOMPLETE].size > 16 ||
-		    s->f[w + C_INDEXCOMPLETE].size > 16)
+#ifdef DMXCSA_RECPUMP
+		if (s->f[w + C_GETBUF].size > 16 || s->f[w + C_GETINDEX].size > 16)
+			continue;
+#else
+		if (s->f[w + C_GETBUFWRAP].size > 16)
+			continue;
+#endif
+		if (s->f[w + C_READCOMPLETE].size > 16 || s->f[w + C_INDEXCOMPLETE].size > 16)
 			continue;
 		for (k = 0; k < C_N && ok; k++) {
 			u32 t = csize[k], sz = s->f[w + k].size;
@@ -526,6 +667,54 @@ static bool find_cluster(struct nscan *s)
 	return true;
 }
 
+#ifdef DMXCSA_RECPUMP
+/*
+ * NEXUS_PidChannel_Open and _Close. Open(band, pid, settings) only hands on to
+ * the one that takes a channel number as well, with -1 for any: nothing else
+ * does just that. Close follows it, as in the api, and works on what the other
+ * one does.
+ */
+static bool find_pidchannel(struct nscan *s, int *open, int *close)
+{
+	int i, k, im, shared, hit = -1;
+
+	for (i = 0; i < s->n; i++) {
+		const u32 *w = (const u32 *)s->f[i].a;
+		int have = 0;
+
+		if (s->f[i].size != 24 || s->cs_off[i + 1] - s->cs_off[i] != 1)
+			continue;
+		for (k = 0; k < 6; k++)
+			if (w[k] == 0x30a6ffff)			/* andi a2, a1, 0xffff */
+				have |= 1;
+			else if (w[k] == 0x2405ffff)		/* li a1, -1 */
+				have |= 2;
+			else if (w[k] == 0x00c03821 || w[k] == 0x00c03825)
+				have |= 4;			/* move a3, a2 */
+		if (have != 7)
+			continue;
+		if (hit >= 0) {
+			s->why = "more than one pid channel open";
+			return false;
+		}
+		hit = i;
+	}
+	if (hit < 0 || hit + 1 >= s->n) {
+		s->why = "no pid channel open";
+		return false;
+	}
+	im = s->cs[s->cs_off[hit]];
+	for (k = s->cs_off[hit + 1], shared = 0; k < s->cs_off[hit + 2]; k++)
+		shared += calls(s, im, s->cs[k]);
+	if (!shared || s->f[hit + 1].size < 100 || s->f[hit + 1].size > 400) {
+		s->why = "no pid channel close";
+		return false;
+	}
+	*open = hit;
+	*close = hit + 1;
+	return true;
+}
+#else
 #define CONSTS_MAX	64
 #define API_NEAR	16	/* functions between Open and Close, at most */
 
@@ -707,6 +896,8 @@ static int find_pcgetdef(const struct nscan *s)
 	return hit < 0 ? -1 : wrapper_of(s, hit);
 }
 
+#endif
+
 static void nscan_free(struct nscan *s)
 {
 	vfree(s->f);
@@ -740,6 +931,12 @@ static bool find_in(struct module *mod, unsigned long *fn, bool tell,
 			*shapeless = true;
 		goto out;
 	}
+#ifdef DMXCSA_RECPUMP
+	for (k = 0; k < NXF_N; k++)
+		idx[k] = cpublic[k] >= 0 ? s.c[cpublic[k]] : -1;
+	if (!find_pidchannel(&s, &idx[NXF_PCOPEN], &idx[NXF_PCCLOSE]))
+		goto out;
+#else
 	if (!find_lock(&s)) {
 		s.why = "no api lock";
 		goto out;
@@ -764,8 +961,9 @@ static bool find_in(struct module *mod, unsigned long *fn, bool tell,
 		s.why = s.missing;
 		goto out;
 	}
+#endif
 	for (k = 0; k < NXF_N; k++)
-		fn[k] = s.f[idx[k]].a;
+		fn[k] = idx[k] >= 0 ? s.f[idx[k]].a : 0;
 	ok = true;
 out:
 	if (!ok && s.why && tell) {

@@ -2,13 +2,13 @@
 
 The modules are built with bitbake inside the oe-alliance build environment, so
 every module is compiled against the kernel and with the toolchain of its box.
-A release then collects the modules from the deploy folders and publishes them
-in the modules repo, where a workflow wraps them into installers.
+A release then collects the modules from the deploy folders, has the build
+host wrap them into installers and publishes both in the modules repo.
 
 ```
 build env (bitbake dmxcsa-ko)  ->  tmp/deploy/images/<machine>/dmxcsa-<box>-<kernel version>.ko
+release-assets.sh (build host) ->  ipk per box, deb for the Dream boxes
 release-modules.sh             ->  release <version> in the modules repo
-package workflow there         ->  ipk per box, deb for the Dream boxes
 ```
 
 ## Recipes
@@ -168,14 +168,14 @@ carries the version of `src/dmxcsa.h` and uses that version's section of
 `CHANGELOG.md` as release notes. `--publish` publishes right away. `--replace`
 brings an existing release of the version up to the modules found: new and
 changed modules go up, those no longer built are deleted, the notes are
-renewed, and the package workflow runs again; the release itself stays.
+renewed; the release itself stays.
 `--boxes=<file>` takes only the modules of the boxes listed in the file, one
 name per line: the build environment knows more boxes than the images are
 built for.
 
 `NEUTRINO_OUT='<out-ni> <out-ddt>'` adds the modules `build-neutrino.sh` left in
 those folders on the build host, `dmxcsa-ni_<box>-…` and `dmxcsa-ddt_<box>-…`.
-The package workflow makes installers for the neutrino-images boxes with opkg;
+The neutrino-images boxes with opkg get installers;
 the Coolstream and ddt boxes get the module alone, set up by hand as the README
 of the modules repo describes.
 
@@ -183,22 +183,26 @@ of the modules repo describes.
 kernel. It uploads only the modules the release lacks; one it has is left as it
 is. `--overwrite` replaces those as well, where they differ - a box that
 installed the package of this version does not get the new module, as the
-version stays the same. Then it starts the package workflow again, since a
-box's installer carries all its modules. With `--boxes=<file>` it stays with
-the boxes in question.
+version stays the same. The installer of a box a module came for goes up
+again, since it carries all modules of its box; each one the release keeps of
+that box has to be built here too, or the script stops. With `--boxes=<file>`
+it stays with the boxes in question.
 
-Publishing starts the package workflow in the modules repo. It works from the
-module files alone: box name from the file name (box names have no `-`),
-kernel path from the vermagic, a deb in addition for `dm*`, `dreamone` and
-`dreamtwo`.
+The installers are packed on the build host by `release-assets.sh`, next to
+the modules, and go up together with them: nothing is fetched back from a
+release. It works from the module files alone: box name from the file name
+(box names have no `-`), kernel path from the vermagic, a deb in addition for
+`dm*`, `dreamone` and `dreamtwo`. A new release is filled as a draft and
+published once everything is in it; then the script starts the plugin
+workflow, which attaches the monitor plugin.
 
-A file replaced in a release starts its download count from zero. So neither
-the script nor the workflow uploads a file the release has with the same
-content: the script compares a module's sha256 with the digest GitHub keeps
-for each file, the workflow builds the installers reproducibly (the time
-stamps are the release's) and compares them the same way, or by their content
-where an installer comes from an earlier build. Installers of boxes that have
-no module left are deleted.
+A file replaced in a release starts its download count from zero. So the
+script uploads no file the release has with the same content: it compares a
+module's sha256 with the digest GitHub keeps for each file. The installers are
+reproducible (every time stamp is the commit time of the tag), and one goes up
+only where it is new, or a module of its box is new or changed. With
+`--replace` over all boxes, modules and installers no longer built are
+deleted.
 
 ## Neutrino: boxes with an older kernel
 

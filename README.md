@@ -1,8 +1,8 @@
 # dmxcsa-modules
 
 [![License: GPL v2](https://img.shields.io/badge/License-GPL%20v2-blue.svg)](https://www.gnu.org/licenses/old-licenses/gpl-2.0.html)
-[![Build Status](https://github.com/oe-alliance-kernels/dmxcsa-modules/actions/workflows/package.yml/badge.svg)](https://github.com/oe-alliance-kernels/dmxcsa-modules/actions/workflows/package.yml)
-[![Latest Version](https://img.shields.io/github/v/tag/oe-alliance-kernels/dmxcsa-modules?label=Latest%20Version&color=darkviolet)](https://github.com/oe-alliance-kernels/dmxcsa-modules/tags)
+[![Build Status](https://github.com/oe-alliance-kernels/dmxcsa-modules/actions/workflows/plugin.yml/badge.svg)](https://github.com/oe-alliance-kernels/dmxcsa-modules/actions/workflows/plugin.yml)
+[![Latest Version](https://img.shields.io/github/v/release/oe-alliance-kernels/dmxcsa-modules?label=Latest%20Version&color=darkviolet)](https://github.com/oe-alliance-kernels/dmxcsa-modules/releases/latest)
 [![Latest Release](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Foe-alliance-kernels%2Fdmxcsa-modules%2Fbadges%2Frelease-date.json)](https://github.com/oe-alliance-kernels/dmxcsa-modules/releases/latest)
 [![Downloads](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Foe-alliance-kernels%2Fdmxcsa-modules%2Fbadges%2Fdownloads.json)](https://github.com/oe-alliance-kernels/dmxcsa-modules/releases)
 
@@ -105,7 +105,7 @@ log of the CA client shows them, so the two can be laid side by side:
 
 `latecw` adds how late the word came, the delay before and after, whether it
 was raised (`raised`; `limit` more than the delay can take; `max` at its
-ceiling; `fixed` set by hand) and the fill of the delay line. Both notify when
+ceiling) and the fill of the delay line. Both notify when
 a line is added.
 
 ```sh
@@ -145,21 +145,30 @@ streams are held back by the same amount, so picture and sound stay together.
 
 The delay is automatic by default:
 
-- It starts at 100 ms when a service comes up.
+- It starts at 100 ms when a service comes up, or at the value set (see
+  below).
 - When a word comes later than the delay covers, the delay is raised at the
   next period boundary, in one step, by that shortfall plus a margin of a
-  fifth of it, at least 100 ms, up to 5000 ms. The picture may stop for that
+  fifth of it, at least 100 ms, up to 6000 ms. The picture may stop for that
   moment.
 - From then on the raised delay covers every later word that comes as late
   as that, without any break: such words no longer count as late and do not
   show up in `latecw`. Only a word that is later still raises the delay
   again. The delay is never lowered while the service plays.
-- It is not raised for a word that even 5000 ms would not cover, nor for the
+- It is not raised for a word that even 6000 ms would not cover, nor for the
   first word after a period that no word opened: that ends an outage of the
   source and says nothing about the delay needed.
 - What was learned stays while the service plays, also when its stream is set
-  up anew after a dark period. Changing to another service starts at 100 ms
-  again.
+  up anew after a dark period. Changing to another service starts at 100 ms,
+  or at the value set, again.
+
+Nothing is lost to a late word, whatever the delay is set to: where the word
+of a period is missing, the stream stops at its first packet and goes on from
+there once the word is in, up to 6000 ms after that packet came. A recording,
+a timeshift or a stream is complete then, the picture on the screen stands
+once, for as long as the delay grows, and goes on where it stopped. When no
+word comes in that time, the screen skips what was held back and keeps the
+delay it had. Only `0` switches the waiting off too.
 
 Every raise is listed in `latecw` (see above), the delay in force is the
 `delay` line of `/proc/dmxcsa`.
@@ -167,10 +176,10 @@ Every raise is listed in `latecw` (see above), the delay in force is the
 The `delay` parameter sets it:
 
 ```sh
-# fixed delay of 800 ms (up to 5000)
+# start at 800 ms (up to 6000), raised from there like automatic
 echo 800 > /sys/module/dmxcsa/parameters/delay
 
-# no delay: a late word costs the start of its period
+# no delay: a late word costs the start of its period, nothing is raised
 echo 0 > /sys/module/dmxcsa/parameters/delay
 
 # automatic again (default)
@@ -192,12 +201,13 @@ supported: the installers and the boot script remove
 |---|---|---|---|
 | `adapter` | `0` | load only | DVB adapter the module works on |
 | `enabled` | `1` | yes | `0` = stay out entirely |
-| `delay` | `-1` | yes | playback delay in ms: `-1` automatic, `0` off, up to `5000` fixed; see [Playback delay](#playback-delay) |
+| `delay` | `-1` | yes | playback delay in ms: `-1` automatic, `0` off, up to `6000` where it starts, raised from there like automatic; see [Playback delay](#playback-delay) |
 | `debug` | `0` | yes | `1` log table probes, bad PES starts, delay details, late pace blocks and decoder pauses from 100 ms (from 500 ms they are always logged); `2` also every PES filter, every command to the audio and video decoder and every demux start, stop and source; `3` also every CA call |
 | `shadow` | `-1`; `last` on osmini, osminiplus | yes | demux node the decoder runs on while descrambling, from the next channel change on: `-1` picks an unused one near the middle, `last` takes the last node, a number that node. Read, it gives the node asked for or the one picked; the node in use per service is in `shadows` |
 | `prebuffer` | `0` | yes | ms the decoder's stream starts with in hand, `0`–`2000`: the first packets of a channel are held that much longer and then go at once, and the decoder keeps that much buffered for good. For receivers and amplifiers that drop sound with AC3/DTS passthrough when the stream comes just in time; the channel change takes that much longer. From the next channel change on |
 | `pace` | `1`; `0` on et5x00, et6x00, et9x00, dm500hd, dm500hdv2, dm7020hd, dm7020hdv2, dm800se, dm800sev2 | yes | `1` = behind a tap that hands over in blocks, the stream goes to the decoder paced by its PCR; `0` = never, what is due goes on at once; from the next channel change on |
 | `recpump` | `1` | yes | `1` = on the Broadcom Nexus receivers (Vu+, Gigablue, AXAS E4HD and the other gfutures ones) the stream is read evenly from a recorder of the module's own; `0` = the driver hands it over in blocks, as on the other receivers, for testing; from the next channel change on |
+| `feed_steady` | `-1` | yes | `1` = the decoder gets the stream in many small pieces instead of a few large ones, against short sound dropouts with AC3 passed through; `0` = in large pieces; `-1` = `1` on the AX51, Mutant51, E4HD Ultra and the other Broadcom ARM receivers with a gfutures driver, else `0`. Not used while the pace runs. From the next channel change on |
 | `tap_kb` | `2048` | yes | the tap's buffer in KB, `64`–`8192`; from the next channel change on |
 | `tap_recording` | `0`; `1` on u57 boxes (protek4kx2 and others) | yes | `1` = the tap is set up the way a recording sets its own up, for drivers that feed only such a tap; a running tap is set up anew at once |
 | `relink` | `0`; `1` on Dreamboxes other than DreamOne and DreamTwo | yes | `1` = CSA-ALT pids are re-linked to their slot and taken back after every filter start, so a channel the driver left on old keys is let through |
@@ -230,7 +240,7 @@ copes:
 # make the next control word wrong
 echo bad > /sys/module/dmxcsa/parameters/test_cw
 
-# hold the next control word back by 850 ms (100–5000 allowed)
+# hold the next control word back by 850 ms (100–6000 allowed)
 echo 850 > /sys/module/dmxcsa/parameters/test_cw
 ```
 

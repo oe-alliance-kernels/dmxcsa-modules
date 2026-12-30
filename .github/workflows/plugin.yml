@@ -5,8 +5,8 @@ name: plugin
 # Their version is VERSION in plugin/monitor.py. The installers go with the
 # modules: they are attached to the latest release, once per version. A push to master whose
 # version that release does not carry yet replaces the plugin installers
-# there; package.yml starts this workflow for every module release it
-# packages. Any other run only checks that the plugin passes the lint and
+# there; release-modules.sh starts this workflow for every module release
+# it publishes. Any other run only checks that the plugin passes the lint and
 # builds, and leaves the installers as an artifact. No tags of its own.
 on:
   push:
@@ -133,7 +133,7 @@ jobs:
             exit 1
           fi
           cp plugin-neutrino/dmxcsamonitor.cfg "ndata/$NDEST/"
-          cp plugin/images/*.png plugin/LICENSE "ndata/$NDEST/dmxcsamonitor/"
+          cp plugin/images/*_hd.png plugin/images/*_fhd.png plugin/LICENSE "ndata/$NDEST/dmxcsamonitor/"
           # the backgrounds opaque: Neutrino blends a translucent image with the
           # empty screen below, which leaves it transparent
           cp plugin-neutrino/dmxcsamonitor/*.png "ndata/$NDEST/dmxcsamonitor/"

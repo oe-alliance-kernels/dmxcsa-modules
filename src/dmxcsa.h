@@ -5,7 +5,7 @@
 #ifndef DMXCSA_H
 #define DMXCSA_H
 
-#define DMXCSA_VERSION	"2.0.2"
+#define DMXCSA_VERSION	"2.1.0"
 
 #include <linux/types.h>
 #include <linux/compiler.h>
@@ -267,6 +267,9 @@ struct slot {
 	bool have_cw[2];
 	u32 cw_gen[2];			/* counts the words, never reset */
 	unsigned long cw_jif[2];	/* when each word arrived */
+	u64 cw_ns[2];			/* the same in ns: a reader takes a word only
+					 * with its next read, how late it came counts
+					 * from here */
 
 	u8 ecm_mode;			/* the key table */
 	bool mode_known;
@@ -360,6 +363,17 @@ struct line {
 	size_t logged;			/* size last told, for debug */
 	u64 bytes_in, chunks, dropped;
 	unsigned int skips;		/* log rate limit */
+	u64 out_ns;			/* when what was taken last had arrived */
+	u64 out_end_ns;			/* and its last chunk */
+	int held_ms;			/* how far it may fall behind on top, held */
+};
+
+/* a place in the line, to look at what is still in it; good as long as
+ * nothing is taken */
+struct line_block;
+struct line_cur {
+	const struct line_block *b;
+	size_t pos, off;
 };
 
 int line_init(struct line *l, int delay_ms);
@@ -372,6 +386,11 @@ bool line_empty(const struct line *l);
  * wait_ms past its delay. */
 bool line_ready(const struct line *l, u64 now_ns, int delay_ms, size_t min, int wait_ms);
 size_t line_used(const struct line *l);
+void line_look_start(const struct line *l, struct line_cur *c);
+/* the next packet and when it arrived, false when there is none yet */
+bool line_look(struct line_cur *c, u8 *pkt, u64 *stamp_ns);
+/* what is older than the delay goes, the bytes of it */
+size_t line_skip(struct line *l, u64 now_ns, int delay_ms);
 
 /* ----------------------------------------------------------- engine.c */
 
@@ -389,12 +408,41 @@ void engine_exit(void);
 /* keep_unopened: towards a decoder a period nothing opens stays marked as it
  * came, so the decoder skips it; a file wants the hole blanked. */
 void engine_descramble(struct engine *e, u8 *data, size_t len, bool keep_unopened);
+/*
+ * For a path that can wait: how much of the stream may go out, up to the
+ * first packet of a period whose word has not come. due_ns is when the packets
+ * came due; from here on the engine goes by that instead of the clock, as what
+ * was held back goes out faster than it came.
+ */
+size_t engine_gate(struct engine *e, const u8 *data, size_t len, u64 due_ns);
+/* what is seen of the period ahead while its word is waited for */
+struct look {
+	unsigned int run;		/* packets of it in a row */
+	unsigned int misses;		/* pes starts the word in force did not open */
+	bool turned;			/* enough in a row: the period did change */
+	bool done;			/* nothing more to learn */
+};
+/* A packet further on, true when the word in force opens it: the service goes
+ * on with the same word. */
+bool engine_look(struct engine *e, struct look *k, const u8 *pkt);
+/* Wait no longer: for this period, or, the parity having changed in stray
+ * packets only, for those due up to until_ns. */
+void engine_pass(struct engine *e, u64 until_ns);
+/* The word in force opened the period coming out. */
+bool engine_open(const struct engine *e);
+/* When the word waited for came, 0 when none did, and its parity. */
+u64 engine_waited(const struct engine *e, int *parity);
+/* The period waited for began at due_ns and goes on further ahead: what lies
+ * between is left out. */
+void engine_skip(struct engine *e, u64 due_ns);
 /* What the delay fell short by, in ms, cleared by reading. */
 int engine_take_late(struct engine *e);
 /* A raise pushes the periods in flight that much further out, and what was
  * measured so far is covered by it. */
 void engine_credit(struct engine *e, int ms);
 int engine_slot(const struct engine *e);
+/* the pts of the pes that starts in a scrambled packet, under the lock */
+bool dmxcsa_peek_pts(const struct slot *s, const u8 *pkt, u64 *pts);
 /* the parity of the word the last shortfall was measured on */
 int engine_late_parity(const struct engine *e);
 /* the word in force for a parity */
@@ -416,6 +464,17 @@ struct stm_mark {
 unsigned long dmxcsa_ksym(const char *name);
 struct module *dmxcsa_module_at(unsigned long addr);
 
+/* playpump.c */
+struct file;
+#ifdef DMXCSA_PLAYPUMP_LOCK
+ssize_t playpump_write(struct file *f, const char *b, size_t n);
+#else
+static inline ssize_t playpump_write(struct file *f, const char *b, size_t n)
+{
+	return -ENODEV;
+}
+#endif
+
 /* the tap from a nexus recpump of our own, see nexus_tap.c */
 struct nxtap;
 #ifndef __sh__
@@ -428,21 +487,28 @@ enum nx_fn {
 struct module *nx_find(unsigned long *fn, bool tell);
 int nx_init(void);
 void nx_exit(void);
+struct dvb_device;
+void nx_demux(struct dvb_device *d);
 bool nx_usable(void);
+bool nx_sound_short(void);
 int nx_band(int node, int src, int dvr_base);
 struct nxtap *nx_open(int band);
 void nx_close(struct nxtap *t);
 int nx_pids(struct nxtap *t, const u16 *want, int n);
 ssize_t nx_read(struct nxtap *t, char *buf, size_t len);
+void nx_clock(struct module *drv);
 #else
 static inline int nx_init(void) { return 0; }
 static inline void nx_exit(void) { }
+static inline void nx_demux(struct dvb_device *d) { }
 static inline bool nx_usable(void) { return false; }
+static inline bool nx_sound_short(void) { return false; }
 static inline int nx_band(int node, int src, int dvr_base) { return -1; }
 static inline struct nxtap *nx_open(int band) { return NULL; }
 static inline void nx_close(struct nxtap *t) { }
 static inline int nx_pids(struct nxtap *t, const u16 *want, int n) { return -ENODEV; }
 static inline ssize_t nx_read(struct nxtap *t, char *buf, size_t len) { return -ENODEV; }
+static inline void nx_clock(struct module *drv) { }
 #endif
 
 #ifdef __sh__

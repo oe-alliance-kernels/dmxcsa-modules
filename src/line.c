@@ -233,6 +233,48 @@ bool line_push(struct line *l, const u8 *data, size_t len, u64 now_ns, int delay
 	return true;
 }
 
+void line_look_start(const struct line *l, struct line_cur *c)
+{
+	c->b = l->head;
+	c->pos = l->rd;
+	c->off = l->head_off;
+}
+
+bool line_look(struct line_cur *c, u8 *pkt, u64 *stamp_ns)
+{
+	struct line_cur k = *c;
+	struct chunk_hdr h;
+	size_t got = 0, n;
+	u64 stamp = 0;
+
+	/* a packet may go on in the next piece */
+	while (got < TS_LEN) {
+		if (!k.b)
+			return false;
+		if (k.pos >= k.b->len) {
+			if (!k.b->next)
+				return false;
+			k.b = k.b->next;
+			k.pos = k.off = 0;
+			continue;
+		}
+		memcpy(&h, k.b->data + k.pos, HDR);
+		if (!got)
+			stamp = h.stamp_ns;
+		n = min_t(size_t, h.len - k.off, TS_LEN - got);
+		memcpy(pkt + got, k.b->data + k.pos + HDR + k.off, n);
+		got += n;
+		k.off += n;
+		if (k.off == h.len) {
+			k.pos += HDR + h.len;
+			k.off = 0;
+		}
+	}
+	*c = k;
+	*stamp_ns = stamp;
+	return true;
+}
+
 bool line_ready(const struct line *l, u64 now_ns, int delay_ms, size_t min, int wait_ms)
 {
 	u64 delay_ns = (u64)delay_ms * NSEC_PER_MSEC;
@@ -288,7 +330,7 @@ size_t line_take(struct line *l, u8 *out, size_t max, u64 now_ns, int delay_ms)
 		age = now_ns > h.stamp_ns ? now_ns - h.stamp_ns : 0;
 
 		/* fallen behind for good: skip to the delay */
-		if (age > delay_ns + (u64)LINE_RUNAWAY_MS * NSEC_PER_MSEC) {
+		if (age > delay_ns + (u64)(LINE_RUNAWAY_MS + l->held_ms) * NSEC_PER_MSEC) {
 			piece_done(l, &h);
 			l->dropped++;
 			if (++l->skips <= 20 || !(l->skips % 500))
@@ -299,6 +341,9 @@ size_t line_take(struct line *l, u8 *out, size_t max, u64 now_ns, int delay_ms)
 		if (age < delay_ns)
 			break;
 
+		if (!got)
+			l->out_ns = h.stamp_ns;
+		l->out_end_ns = h.stamp_ns;
 		n = min_t(size_t, h.len - l->head_off, max - got);
 		memcpy(out + got, p + HDR + l->head_off, n);
 		got += n;
@@ -307,4 +352,22 @@ size_t line_take(struct line *l, u8 *out, size_t max, u64 now_ns, int delay_ms)
 			piece_done(l, &h);
 	}
 	return got;
+}
+
+size_t line_skip(struct line *l, u64 now_ns, int delay_ms)
+{
+	u64 delay_ns = (u64)delay_ms * NSEC_PER_MSEC;
+	size_t gone = 0;
+
+	while (l->head && settle(l)) {
+		struct chunk_hdr h;
+
+		memcpy(&h, l->head->data + l->rd, HDR);
+		/* the pieces of one chunk carry one stamp, they go together */
+		if (now_ns < h.stamp_ns + delay_ns)
+			break;
+		gone += h.len - l->head_off;
+		piece_done(l, &h);
+	}
+	return gone;
 }

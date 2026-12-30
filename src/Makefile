@@ -54,12 +54,23 @@ else ifneq ($(CONFIG_BRCMSTB)$(CONFIG_ARCH_BRCMSTB)$(CONFIG_BMIPS_GENERIC),)
 endif
 
 # per-box exceptions, by box or by machine: rebind-<box> := N, relink-<box> := N, pace-<box> := 0|1,
-# shadow-<box> := last, tap-rec-<box> := 1, tap-kb-<box> := N
+# shadow-<box> := last, tap-rec-<box> := 1, tap-kb-<box> := N, playpump-lock-<box> := 1,
+# recpump-<box> := 1
 # Xtrend et9x00: its decoder runs dry on the pace and repeats frames; et5x00
 # and et6x00 run drivers of the same Xtrend release on the same kernel
 pace-et5x00 := 0
 pace-et6x00 := 0
 pace-et9x00 := 0
+# their playback pump loses count where a write meets its scheduler, and then
+# stands still for good: it is fed with both locks held, see playpump.c
+playpump-lock-et5x00 := 1
+playpump-lock-et6x00 := 1
+playpump-lock-et9x00 := 1
+# the tap is a recpump of our own, looked for in the older Nexus within their
+# driver, see nexus_find.c; the other families need no entry
+recpump-et5x00 := 1
+recpump-et6x00 := 1
+recpump-et9x00 := 1
 # Dreambox bcm7405: its tap comes in blocks too late too often, every late one
 # moves the pace back for good until it drops; the other bcm7405 Dreamboxes run
 # the same driver
@@ -103,6 +114,13 @@ ifneq ($(DMXCSA_TAP_KB),)
 endif
 ifeq ($(call per-box,tap-rec),1)
   ccflags-y += -DDMXCSA_TAP_RECORDING
+endif
+ifeq ($(call per-box,playpump-lock),1)
+  ccflags-y += -DDMXCSA_PLAYPUMP_LOCK
+  playpump-objs := playpump.o
+endif
+ifeq ($(call per-box,recpump),1)
+  ccflags-y += -DDMXCSA_RECPUMP
 endif
 ifeq ($(call per-box,shadow),last)
   ccflags-y += -DDMXCSA_SHADOW_LAST
@@ -162,7 +180,7 @@ endif
 ifeq ($(ARCH),sh)
   dmxcsa-objs += stm_pti.o
 else
-  dmxcsa-objs += nexus_tap.o nexus_find.o
+  dmxcsa-objs += nexus_tap.o nexus_find.o $(playpump-objs)
 endif
 
 ccflags-y += -I$(src) -I$(src)/libdvbcsa/src \

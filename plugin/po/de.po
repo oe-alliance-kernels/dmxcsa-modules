@@ -42,14 +42,14 @@ msgstr "STÖRUNG"
 msgid "NO ERRORS"
 msgstr "FEHLERFREI"
 
-msgid "UP/DOWN scroll"
-msgstr "▲▼ blättern"
-
 msgid "OK/EXIT close"
 msgstr "OK / EXIT schließen"
 
-msgid "by %s"
-msgstr "von %s"
+msgid "Show CWs"
+msgstr "CWs zeigen"
+
+msgid "Hide CWs"
+msgstr "CWs verbergen"
 
 msgid "Close"
 msgstr "Schließen"
@@ -68,6 +68,9 @@ msgstr "aus"
 
 msgid "ready"
 msgstr "bereit"
+
+msgid "direct"
+msgstr "direkt"
 
 msgid "Decoder"
 msgstr "Decoder"
@@ -120,8 +123,8 @@ msgstr "dmxcsa ist nicht geladen."
 msgid "Live descrambling"
 msgstr "Live-Entschlüsselung"
 
-msgid "LAST %d SECONDS"
-msgstr "LETZTE %d SEKUNDEN"
+msgid "Last %d seconds"
+msgstr "Letzte %d Sekunden"
 
 msgid "WARNING"
 msgstr "WARNUNG"
@@ -233,3 +236,57 @@ msgstr "Test: nächstes CW wird falsch ..."
 
 msgid "Test: next CW comes %s ms late ..."
 msgstr "Test: nächstes CW kommt %s ms später ..."
+
+msgid "Main picture"
+msgstr "Hauptbild"
+
+msgid "PiP"
+msgstr "PiP"
+
+msgid "Recording"
+msgstr "Aufnahme"
+
+msgid "Stream"
+msgstr "Stream"
+
+msgid "Timeshift"
+msgstr "Timeshift"
+
+msgid "Stream/Recording"
+msgstr "Stream/Aufnahme"
+
+msgid "Reader"
+msgstr "Leser"
+
+msgid "Scroll"
+msgstr "Blättern"
+
+msgid "1 service"
+msgstr "1 Sender"
+
+msgid "%d services"
+msgstr "%d Sender"
+
+msgid "packets dropped"
+msgstr "Pakete verworfen"
+
+msgid "%d× raised"
+msgstr "%d× angehoben"
+
+msgid "%s without CW"
+msgstr "%s ohne CW"
+
+msgid "%d%% capacity"
+msgstr "%d%% Kapazität"
+
+msgid "period %ds"
+msgstr "Periode %ds"
+
+msgid "Capacity %s Mbit/s"
+msgstr "Kapazität %s Mbit/s"
+
+msgid "lead %s s"
+msgstr "Vorlauf %s s"
+
+msgid "%s s late"
+msgstr "%s s zu spät"

@@ -11,8 +11,10 @@ name: badges
 on:
   schedule:
     - cron: "23 */6 * * *"
+  release:
+    types: [published]
   workflow_run:
-    workflows: [package, plugin]
+    workflows: [plugin]
     types: [completed]
   workflow_dispatch:
 

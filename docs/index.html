@@ -34,13 +34,15 @@
 		color: var(--text);
 		font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 	}
-	main { max-width: 760px; margin: 0 auto; padding: 32px 16px 64px; }
+	main { max-width: 1720px; margin: 0 auto; padding: 32px 16px 64px; }
 	h1 { font-size: 1.6rem; margin: 0 0 4px; }
 	p { margin: 0 0 12px; }
 	.muted { color: var(--muted); font-size: 0.9rem; }
 	a { color: var(--accent); }
 	input[type="search"] {
+		display: block;
 		width: 100%;
+		max-width: 760px;
 		margin: 16px 0 8px;
 		padding: 12px 14px;
 		font-size: 1.05rem;
@@ -61,37 +63,71 @@
 	.test > h3:first-child { margin-top: 0; color: var(--test); }
 	input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
 	.box {
+		margin: 18px 0;
+		max-width: max(760px, calc(var(--columns, 1) * 570px));
+	}
+	.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+	.tile {
+		padding: 10px 14px;
+		font: inherit;
+		text-align: left;
+		color: var(--text);
 		background: var(--panel);
 		border: 1px solid var(--line);
 		border-radius: 8px;
+		cursor: pointer;
+	}
+	.tile:hover { border-color: var(--accent); }
+	.tile b { margin-right: 10px; }
+	/* the images of a box, a panel each, side by side where there is room */
+	.parts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 480px), 1fr)); gap: 10px; }
+	.part {
+		min-width: 0;
 		padding: 12px 14px;
-		margin: 10px 0;
+		background: var(--panel);
+		border: 1px solid var(--line);
+		border-radius: 8px;
 	}
-	.box h2 { font-size: 1.1rem; margin: 0 0 6px; }
+	.part > h3:first-child { margin-top: 0; color: var(--text); }
+	.plugin { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--line); }
+	.plugin p { margin: 0 0 4px; }
+	.box h2 { font-size: 1.25rem; margin: 0 0 8px; }
+	.box h2:focus { outline: none; }
 	.box h3 { font-size: 0.95rem; margin: 12px 0 4px; color: var(--muted); }
-	.box h2 + h3 { margin-top: 4px; }
 	.box p { margin: 0 0 8px; }
-	.files {
-		display: grid;
-		grid-template-columns: max-content 1fr;
-		gap: 4px 16px;
-		margin: 0 0 8px;
-	}
-	.files a { word-break: break-all; }
-	.files span { color: var(--muted); font-size: 0.9rem; }
-	@media (max-width: 600px) {
-		.files { grid-template-columns: 1fr; gap: 0; }
-		.files span { margin-bottom: 6px; }
-	}
-	code {
-		display: block;
+	.files { margin: 0 0 8px; }
+	.file { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; margin: 0 0 4px; }
+	.file a { word-break: break-all; }
+	.file span { color: var(--muted); font-size: 0.9rem; }
+	.cmd {
+		display: flex;
+		align-items: flex-start;
+		gap: 8px;
+		margin: 0 0 6px;
 		padding: 6px 8px;
 		background: var(--code);
 		border-radius: 6px;
-		font: 0.85rem/1.4 ui-monospace, Consolas, monospace;
-		overflow-x: auto;
-		white-space: pre;
 	}
+	code {
+		flex: 1;
+		min-width: 0;
+		font: 0.85rem/1.5 ui-monospace, Consolas, monospace;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+	}
+	.cmd button {
+		padding: 0 8px;
+		font-size: 0.8rem;
+		line-height: 1.6;
+		font-family: inherit;
+		color: var(--accent);
+		background: none;
+		border: 1px solid var(--line);
+		border-radius: 4px;
+		cursor: pointer;
+	}
+	.cmd button:hover { border-color: var(--accent); }
+	.tile:focus-visible, .cmd button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 </style>
 </head>
 <body>
@@ -111,6 +147,8 @@ const status = document.getElementById("status");
 const list = document.getElementById("list");
 const test = document.getElementById("test");
 let boxes = [];
+// the box picked among several hits; shown in full, the others as tiles
+let picked = "";
 // the latest release, and the test version ahead of it: its tag and boxes,
 // loaded once it is asked for
 let latest = "";
@@ -168,6 +206,39 @@ function pluginOf(assets, prefix) {
 	return { version: newest, assets: found.filter(a => version(a.name) === newest) };
 }
 
+// a file and what it is for
+function fileRow(a, text) {
+	const row = document.createElement("div");
+	row.className = "file";
+	const link = document.createElement("a");
+	link.href = a.browser_download_url;
+	link.textContent = a.name;
+	const note = document.createElement("span");
+	note.textContent = text;
+	row.append(link, note);
+	return row;
+}
+
+// a command with a button to copy it; browsers offer the clipboard to https only
+function command(line) {
+	const div = document.createElement("div");
+	div.className = "cmd";
+	const code = document.createElement("code");
+	code.textContent = line;
+	div.append(code);
+	if (navigator.clipboard) {
+		const button = document.createElement("button");
+		button.type = "button";
+		button.textContent = "Copy";
+		button.addEventListener("click", () => navigator.clipboard.writeText(line).then(() => {
+			button.textContent = "Copied";
+			setTimeout(() => { button.textContent = "Copy"; }, 1500);
+		}, () => getSelection().selectAllChildren(code)));
+		div.append(button);
+	}
+	return div;
+}
+
 // how a plugin file is put on the box, and what it is for
 const PLUGIN_FILES = {
 	ipk: { note: "plugin for opkg enigma2 images", line: n => "opkg install /tmp/" + n },
@@ -189,58 +260,43 @@ function pluginPart(p) {
 		.filter(a => neutrino ? (has(".ipk") ? kind(a) === "nipk" : kind(a) === "zip") : kind(a) === "ipk" || (has(".deb") && kind(a) === "deb"))
 		.sort((x, y) => x.name.endsWith(".deb") - y.name.endsWith(".deb"));
 	if (!assets.length) return [];
-	const h3 = document.createElement("h3");
+	const div = document.createElement("div");
+	div.className = "plugin";
+	const title = document.createElement("p");
 	const link = document.createElement("a");
 	link.href = "https://github.com/" + REPO + "/tree/master/" + (neutrino ? "plugin-neutrino" : "plugin");
 	link.textContent = "dmxcsa Monitor " + plugin.version;
-	h3.append("Optional: the ", link, " plugin, live status and settings of the module");
+	title.append("Optional: ", link, ", live status and settings");
 	const files = document.createElement("div");
 	files.className = "files";
-	for (const a of assets) {
-		const file = document.createElement("a");
-		file.href = a.browser_download_url;
-		file.textContent = a.name;
-		const note = document.createElement("span");
-		note.textContent = PLUGIN_FILES[kind(a)].note;
-		files.append(file, note);
-	}
-	const code = document.createElement("code");
-	code.textContent = assets.map(a => PLUGIN_FILES[kind(a)].line(a.name)).join("\n");
-	return [h3, files, code];
+	files.append(...assets.map(a => fileRow(a, PLUGIN_FILES[kind(a)].note)));
+	div.append(title, files, ...assets.map(a => command(PLUGIN_FILES[kind(a)].line(a.name))));
+	return [div];
 }
 
 // the files of a box and how they are installed
 function sections(parts, plugin) {
-	const out = [];
-	// one section per image; a box of enigma2 alone needs no heading
-	const titled = parts.length > 1 || parts[0].sys !== "oe";
+	const grid = document.createElement("div");
+	grid.className = "parts";
 	for (const p of parts) {
-		if (titled) {
-			const h3 = document.createElement("h3");
-			h3.textContent = SYSTEMS.find(s => s.key === p.sys).title;
-			out.push(h3);
-		}
+		const out = document.createElement("div");
+		out.className = "part";
+		grid.append(out);
+		const h3 = document.createElement("h3");
+		h3.textContent = SYSTEMS.find(s => s.key === p.sys).title;
+		out.append(h3);
 		const files = document.createElement("div");
 		files.className = "files";
 		const modules = p.assets.filter(a => a.name.endsWith(".ko")).length;
-		for (const a of p.assets) {
-			const link = document.createElement("a");
-			link.href = a.browser_download_url;
-			link.textContent = a.name;
-			const note = document.createElement("span");
-			note.textContent = describe(a.name, boxOf(a.name), modules);
-			files.append(link, note);
-		}
-		out.push(files);
+		files.append(...p.assets.map(a => fileRow(a, describe(a.name, boxOf(a.name), modules))));
+		out.append(files);
 		const lines = [];
 		for (const a of p.assets) {
 			if (a.name.endsWith(".ipk")) lines.push("opkg install /tmp/" + a.name);
 			if (a.name.endsWith(".deb")) lines.push("dpkg -i /tmp/" + a.name);
 		}
 		if (lines.length) {
-			const code = document.createElement("code");
-			code.textContent = lines.join("\n");
-			out.push(code);
+			out.append(...lines.map(command));
 		} else if (p.sys !== "oe") {
 			const hint = document.createElement("p");
 			hint.className = "muted";
@@ -248,11 +304,11 @@ function sections(parts, plugin) {
 			link.href = README;
 			link.textContent = "README";
 			hint.append("No installer: set the module up by hand as the ", link, " describes.");
-			out.push(hint);
+			out.append(hint);
 		}
-		if (plugin) out.push(...pluginPart(p));
+		if (plugin) out.append(...pluginPart(p));
 	}
-	return out;
+	return grid;
 }
 
 const previewOf = name => test.checked && preview ? preview.boxes.find(b => b.name === name) : null;
@@ -272,7 +328,7 @@ function testPart(b, next) {
 	// GitHub allows no ~ in a file name, the package managers need it
 	hint.append("For testers, not finished yet. ", link, ". Once installed it is listed as " +
 		preview.tag.replace("-next", "~next") + ", the same version.");
-	div.append(h3, hint, ...sections(next.parts, false));
+	div.append(h3, hint, sections(next.parts, false));
 	const back = (b.parts || []).flatMap(p => p.assets).map(a => a.name)
 		.filter(n => next.parts.some(p => p.assets.some(a => boxOf(a.name) === boxOf(n) && a.name.slice(-4) === n.slice(-4))))
 		.flatMap(n => n.endsWith(".ipk") ? ["opkg install --force-downgrade /tmp/" + n] : n.endsWith(".deb") ? ["dpkg -i /tmp/" + n] : []);
@@ -280,11 +336,47 @@ function testPart(b, next) {
 		const p = document.createElement("p");
 		p.className = "muted";
 		p.textContent = "Back to " + latest + ", with the installer above:";
-		const code = document.createElement("code");
-		code.textContent = back.join("\n");
-		div.append(p, code);
+		div.append(p, ...back.map(command));
 	}
 	return div;
+}
+
+// a box in full
+function card(b) {
+	const div = document.createElement("div");
+	div.className = "box";
+	const next = previewOf(b.name);
+	div.style.setProperty("--columns", Math.max(b.parts ? b.parts.length : 1, next ? next.parts.length : 1));
+	const h = document.createElement("h2");
+	h.textContent = b.name;
+	div.append(h);
+	if (b.parts) div.append(sections(b.parts, true));
+	if (next) div.append(testPart(b, next));
+	return div;
+}
+
+// a box as one of several hits, its name and the images it has files for
+function tile(b) {
+	const button = document.createElement("button");
+	button.type = "button";
+	button.className = "tile";
+	const name = document.createElement("b");
+	name.textContent = b.name;
+	const note = document.createElement("span");
+	note.className = "muted";
+	const parts = b.parts || previewOf(b.name).parts;
+	note.textContent = [...new Set(parts.map(p => p.sys === "oe" ? "enigma2" : "Neutrino"))].join(" \u00b7 ");
+	button.append(name, note);
+	button.addEventListener("click", () => {
+		picked = b.name;
+		render();
+		scrollTo({ top: 0 });
+		// the tile is gone, the keyboard goes on from the box it opened
+		const h = list.querySelector("h2");
+		h.tabIndex = -1;
+		h.focus({ preventScroll: true });
+	});
+	return button;
 }
 
 function render() {
@@ -300,17 +392,13 @@ function render() {
 		return;
 	}
 	status.textContent = hits.length ? hits.length + " found" : "No receiver matches \"" + q.value.trim() + "\".";
-	for (const b of hits.slice(0, 50)) {
-		const div = document.createElement("div");
-		div.className = "box";
-		const h = document.createElement("h2");
-		h.textContent = b.name;
-		div.append(h);
-		if (b.parts) div.append(...sections(b.parts, true));
-		const next = previewOf(b.name);
-		if (next) div.append(testPart(b, next));
-		list.append(div);
-	}
+	if (!hits.length) return;
+	const open = hits.find(b => b.name === picked) || hits.find(b => b.name === term) || hits[0];
+	const others = document.createElement("div");
+	others.className = "tiles";
+	others.append(...hits.filter(b => b !== open).map(tile));
+	// the other hits above the box, at hand without scrolling past it
+	list.append(others, card(open));
 }
 
 // the receivers of a release with their files
@@ -383,7 +471,10 @@ load(API + "/latest")
 		status.append(link, " instead.");
 	});
 
-q.addEventListener("input", render);
+q.addEventListener("input", () => {
+	picked = "";
+	render();
+});
 test.addEventListener("change", () => {
 	if (!preview) previewState = "";
 	render();

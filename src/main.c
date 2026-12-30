@@ -370,7 +370,7 @@ static void uexit(void)
 #endif
 
 /* the playback delay, as a userspace software descrambler has it */
-#define MAX_DELAY_MS		5000
+#define MAX_DELAY_MS		6000
 #define AUTO_START_MS		100	/* small, so zapping stays quick */
 #define RAISE_MARGIN_MS		100
 
@@ -396,11 +396,11 @@ int debug;
 module_param(debug, int, 0644);
 MODULE_PARM_DESC(debug, "0-3");
 
-/* -1 automatic: starts small and grows by what a late control word measured;
- * a fixed value is the user's and never grows. Read when a service starts. */
+/* -1 automatic: starts small, a value starts there; both grow by what a late
+ * control word measured, 0 holds nothing back. Read when a service starts. */
 static int delay = -1;
 module_param(delay, int, 0644);
-MODULE_PARM_DESC(delay, "ms: -1 auto, 0 off, 1-5000");
+MODULE_PARM_DESC(delay, "ms: -1 auto, 0 off, 1-6000");
 
 /* Some drivers take a pid back only from the one pid channel they
  * last saw for it; a channel freed before that keeps the old service's keys
@@ -437,6 +437,20 @@ MODULE_PARM_DESC(pace, "0/1");
 static int prebuffer;
 module_param(prebuffer, int, 0644);
 MODULE_PARM_DESC(prebuffer, "ms: 0 off, 1-2000");
+
+/* The decoder's stream is descrambled ahead of its time and goes out in many
+ * small pieces, see live_early(). -1: where the decoder needs it. Read when a
+ * service starts. */
+static int feed_steady = -1;
+module_param(feed_steady, int, 0644);
+MODULE_PARM_DESC(feed_steady, "-1 auto, 0/1");
+
+static bool steady_wanted(void)
+{
+	int want = READ_ONCE(feed_steady);
+
+	return want < 0 ? nx_sound_short() : want > 0;
+}
 
 /* The tap's buffer. Most drivers hand the tap over whatever their own buffer
  * holds and need room for it; the Vu+ driver fills its buffer up to 376 KB and
@@ -567,10 +581,55 @@ static struct avdev *av_of(struct file *f)
 	return a;
 }
 
+/* what a call that went through tells about the decoder */
+static void av_note(struct avdev *a, struct file *f, unsigned int cmd, unsigned long arg)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&avlock, flags);
+	a->user = f;
+	switch (cmd) {
+	case VIDEO_SELECT_SOURCE:
+	case AUDIO_SELECT_SOURCE:
+		a->source = arg;
+		a->have_source = true;
+		break;
+	case VIDEO_SET_STREAMTYPE:
+	case AUDIO_SET_BYPASS_MODE:
+		a->type = arg;
+		a->have_type = true;
+		break;
+	case VIDEO_PLAY:
+		WRITE_ONCE(mosaic_jif, jiffies);
+	case AUDIO_PLAY:
+		a->owner = f;
+		a->playing = true;
+		a->frozen = false;
+		break;
+	case VIDEO_STOP:
+	case AUDIO_STOP:
+		if (a->owner == f)
+			a->playing = false;
+		break;
+	case VIDEO_FREEZE:
+	case AUDIO_PAUSE:
+		if (a->owner == f)
+			a->frozen = true;
+		break;
+	case VIDEO_CONTINUE:
+	case AUDIO_CONTINUE:
+		if (a->owner == f)
+			a->frozen = false;
+		break;
+	}
+	spin_unlock_irqrestore(&avlock, flags);
+}
+
+static bool av_on_shadow(int id);
+
 static long av_ioctl_hook(struct file *f, unsigned int cmd, unsigned long arg)
 {
 	struct avdev *a = av_of(f);
-	unsigned long flags;
 	bool locked;
 	long ret;
 
@@ -592,45 +651,11 @@ static long av_ioctl_hook(struct file *f, unsigned int cmd, unsigned long arg)
 		pr_info("dmxcsa: %s%d %p ioctl %02x arg %lx -> %ld\n", a->video ? "video" : "audio",
 			a->id, f, _IOC_NR(cmd), arg, ret);
 	if (!ret) {
-		spin_lock_irqsave(&avlock, flags);
-		a->user = f;
-		switch (cmd) {
-		case VIDEO_SELECT_SOURCE:
-		case AUDIO_SELECT_SOURCE:
-			a->source = arg;
-			a->have_source = true;
-			break;
-		case VIDEO_SET_STREAMTYPE:
-		case AUDIO_SET_BYPASS_MODE:
-			a->type = arg;
-			a->have_type = true;
-			break;
-		case VIDEO_PLAY:
-			WRITE_ONCE(mosaic_jif, jiffies);
-		case AUDIO_PLAY:
-			a->owner = f;
-			a->playing = true;
-			a->frozen = false;
-			break;
-		case VIDEO_STOP:
-		case AUDIO_STOP:
-			if (a->owner == f)
-				a->playing = false;
-			break;
-		case VIDEO_FREEZE:
-		case AUDIO_PAUSE:
-			if (a->owner == f)
-				a->frozen = true;
-			break;
-		case VIDEO_CONTINUE:
-		case AUDIO_CONTINUE:
-			if (a->owner == f)
-				a->frozen = false;
-			break;
-		}
-		spin_unlock_irqrestore(&avlock, flags);
+		av_note(a, f, cmd, arg);
 		if (a->video && READ_ONCE(fcc_waiting))
 			fcc_kick();
+		if ((cmd == VIDEO_PLAY || cmd == AUDIO_PLAY) && av_on_shadow(a->id))
+			nx_clock(a->fops->owner);
 	}
 	atomic_dec(&av_inflight);
 	return ret;
@@ -742,6 +767,8 @@ static void av_release_held(void)
 		av[i].held = NULL;
 		st_restarts++;
 	}
+	if (nav)
+		nx_clock(av[0].fops->owner);
 }
 
 /*
@@ -929,6 +956,18 @@ struct decf {
 
 static struct decf dec[MAX_DEC];
 
+/* does a filter of this decoder run on our shadow; a look without the lock */
+static bool av_on_shadow(int id)
+{
+	int i;
+
+	for (i = 0; i < MAX_DEC; i++)
+		if (READ_ONCE(dec[i].sh) && dec[i].par.pes_type % 5 <= 1 &&
+		    dec[i].par.pes_type / 5 == id)
+			return true;
+	return false;
+}
+
 /* somebody else's transport stream tap on a demux node: a recording, a
  * timeshift, a stream going out over the network */
 struct rdrf {
@@ -1013,6 +1052,9 @@ struct dpath {
 	bool shadow_lost;	/* its dvr went away under us */
 	bool tap_again;		/* a pid of its tap was let go, see pes_note() */
 	bool stale;		/* a dark period ended; set up anew */
+	bool ahead;		/* starts from what was kept ready, see ahead_take() */
+	bool ahead_go;		/* its picture decoder is ready for it */
+	unsigned long ahead_until;
 	unsigned long retry_jif;
 	char *buf;		/* what the tap brought, read by the worker */
 	char *rdbuf;		/* the same, read by the reader */
@@ -1133,6 +1175,14 @@ static long (*dmx_orig)(struct file *, unsigned int, unsigned long);
 static int (*dmx_release_orig)(struct inode *, struct file *);
 static ssize_t (*dmx_read_orig)(struct file *, char __user *, size_t, loff_t *);
 static int dmx_minor[MAX_NODES];
+/*
+ * The one node whose dvr leads to the decoder, -1 = any does. A Solo2 clone's
+ * driver (dvb-bcm7356 of March 2017) runs its ordinary nodes on dvb-core's
+ * functions, which take what is written to their dvr for a software demux, and
+ * nothing of it gets to the decoder. Its own functions, with the playback pump
+ * behind the dvr, run one extra node, the last.
+ */
+static int dvr_node = -1;
 
 /*
  * The shadow can be set while running, to try another node: it is taken from
@@ -1203,6 +1253,8 @@ u64 st_pes_ok, st_pes_bad;
 static u64 st_moved, st_back, st_carried, st_stc;
 static u64 st_relinks;
 static u64 st_rd_reads, st_rd_bytes;
+static u64 st_waits[2];			/* for a word: readers, decoders */
+static int st_wait_ms[2];		/* the longest */
 static u32 last_nr[6];
 static int last_nr_i;
 static char lastmsg[160];
@@ -1383,6 +1435,7 @@ static void cw_store(struct slot *s, int p, const u8 *cw)
 	s->have_cw[p] = true;
 	s->cw_gen[p]++;
 	s->cw_jif[p] = jiffies;
+	s->cw_ns[p] = ktime_get_ns();
 	st_cw[p]++;
 }
 
@@ -1992,11 +2045,25 @@ static unsigned int pace_blocks;
  * path on it, so that a picture and a sound read from that node stay
  * together. It is set when the first path on the node starts.
  */
+struct pbwait {
+	bool file;			/* for a file or the network, see path_plays() */
+	u8 *buf;			/* taken off the line, not to go out yet */
+	size_t off, len;		/* what is left of it */
+	u64 ns, end_ns;			/* when it had arrived, its end */
+	int slot;			/* whose word it waits for, when on */
+	bool on;
+	u64 since;
+	bool looked;			/* begun to look ahead, up to cur */
+	struct line_cur cur;
+	struct look look;
+};
+
 struct pbpath {
 	int node;
 	bool decoder;			/* the shadow's feed, not a reader */
 	bool delayed;
 	int shift_pending;		/* raised, not yet in the pace's schedule */
+	int clock_owed_ms;		/* raised, the clock not yet set back by it */
 	struct tapwatch watch;		/* the tap, see tap_watch() */
 	struct pace pace;		/* the decoder's stream, see pace_out() */
 	bool pace_due;			/* its tap turned out to come in blocks */
@@ -2004,13 +2071,17 @@ struct pbpath {
 	int prebuffer_set;		/* as asked for at the start, laid in again by a raise */
 	bool prebuffer_again;		/* raised, the prebuffer not yet laid in again */
 	struct line line;
+	struct line out;		/* opened ahead of its time, see live_early() */
+	bool steady;			/* what goes out goes through it */
+	u64 took_ns, took_end_ns;	/* when what live_take() gave had arrived */
 	struct engine *eng[MAX_SLOTS];
 	struct stm_mark mark;		/* sh4 only, see stm_pti_mark() */
+	struct pbwait wait;		/* for a word that is late, see path_gate() */
 };
 
 struct nodedelay {
 	int ms;				/* in force */
-	bool automatic;
+	bool automatic;			/* grows by late words: not off */
 	int paths;
 	u64 raises;
 	int last_late;
@@ -2041,7 +2112,7 @@ static struct pbpath *path_new(int node, bool decoder)
 	if (!n->paths++ && !delay_keep) {
 		int want = READ_ONCE(delay);
 
-		n->automatic = want < 0;
+		n->automatic = want != 0;
 		n->ms = want < 0 ? AUTO_START_MS : min(want, MAX_DELAY_MS);
 		n->raises = 0;
 		n->last_late = 0;
@@ -2056,6 +2127,7 @@ static struct pbpath *path_new(int node, bool decoder)
 		pr_warn("dmxcsa: no memory for a delay line, running without\n");
 	else
 		p->delayed = true;
+	p->steady = decoder && p->delayed && steady_wanted() && !line_init(&p->out, AUTO_START_MS);
 	return p;
 }
 
@@ -2070,6 +2142,9 @@ static void path_free(struct pbpath *p)
 	vfree(p->pace.buf);
 	if (p->delayed)
 		line_free(&p->line);
+	if (p->steady)
+		line_free(&p->out);
+	vfree(p->wait.buf);
 	nd[p->node].paths--;
 	kfree(p);
 }
@@ -2096,10 +2171,11 @@ static void node_credit(int node, int ms)
  * it in one step, up to the ceiling - stepping would stall the picture once
  * per step. A shortfall even the ceiling would not cover is a word that went
  * missing rather than late, and it leaves the delay as it is. A value the
- * user set is theirs, so there only the gap is taken.
+ * user set is where it starts: it stood still at a late word, the picture
+ * broke at every one again.
  */
 /* what came of a late word, for /sys/module/dmxcsa/latecw */
-enum { LATE_RAISED, LATE_LIMIT, LATE_MAX, LATE_FIXED };
+enum { LATE_RAISED, LATE_LIMIT, LATE_MAX };
 static void late_note(int node, int parity, const u8 *cw, int late, int from, int to,
 		      int result);
 
@@ -2113,17 +2189,9 @@ static void node_late(int node, int late, int parity, const u8 *cw)
 	if (n->automatic && !memcmp(cw, n->raised_cw, 8))
 		return;
 	n->last_late = late;
-	if (!n->automatic) {
-		/* with no delay at all a late word is what was asked for */
-		if (was) {
-			dmxcsa_event(DMXCSA_EV_LIMIT, node);
-			late_note(node, parity, cw, late, was, was, LATE_FIXED);
-		}
-		if (was && (++n->limits <= 5 || !(n->limits % 50)))
-			say("demux%d: control word was %d ms late, the delay is fixed at %d ms",
-			    node, late, was);
+	/* with no delay at all a late word is what was asked for */
+	if (!n->automatic)
 		return;
-	}
 
 	if (was + late > MAX_DELAY_MS) {
 		dmxcsa_event(DMXCSA_EV_LIMIT, node);
@@ -2159,6 +2227,7 @@ static void node_late(int node, int late, int parity, const u8 *cw)
 	 * later than its due and the raise eats the lead for good. */
 	if (live_of(node)) {
 		live_of(node)->shift_pending += want - was;
+		live_of(node)->clock_owed_ms += want - was;
 		/* the late word broke the picture and the sound anyway: the
 		 * decoder's prebuffer, which the gap used up, is laid in again
 		 * in the same go */
@@ -2233,10 +2302,20 @@ static long kcall(long (*fn)(struct file *, unsigned int, unsigned long),
 #endif
 }
 
+static int node_of(struct file *f);
+
+/* a demux file's own ioctl, past our hook: a node left out has another one */
+static long dmx_raw(struct file *f, unsigned int cmd, unsigned long arg)
+{
+	if (dvr_node >= 0 && node_of(f) == dvr_node)
+		return fops_ioctl(f->f_op)(f, cmd, arg);
+	return dmx_orig(f, cmd, arg);
+}
+
 /* an ioctl on a demux file, past our own hook, with a kernel argument */
 static long dmx_call(struct file *f, unsigned int cmd, void *karg)
 {
-	return kcall(dmx_orig, f, cmd, karg);
+	return kcall(dmx_raw, f, cmd, karg);
 }
 
 /*
@@ -2665,7 +2744,8 @@ static void tap_sync(struct dpath *dp)
 	long ret;
 	bool same;
 
-	if (!dp || dp->node < 0)
+	/* the tap kept ready for it is taken over first, see ahead_take() */
+	if (!dp || dp->node < 0 || dp->ahead)
 		return;
 	for (i = 0; i < MAX_DEC; i++) {
 		if (!dec[i].f || !dec[i].sh || dec[i].node != dp->node)
@@ -2823,6 +2903,57 @@ static void restore(struct decf *d)
 	st_back++;
 }
 
+/*
+ * A raise stops the stream to the decoder for as long as it buys, and the
+ * clock of most decoders follows the stream again after it. The Amlogic driver
+ * leaves the clock of a demux fed from a dvr running by itself: after the
+ * pause the sound counted as late for good and was thrown away, from a raise
+ * of about a second on. So the clock is set back there by what was raised, by
+ * the driver's own call for it, as soon as that is known: what the decoder has
+ * in hand waits, and goes on with the stream. Under the lock.
+ */
+#ifdef CONFIG_AMLOGIC_DRIVER
+#define RAISE_SETS_CLOCK	1
+#else
+#define RAISE_SETS_CLOCK	0
+#endif
+
+/* the driver takes a step of more than 250 ms only: a smaller one goes past
+ * its mark by this much and back */
+#define CLOCK_STEP_MS		250
+#define CLOCK_PAST_MS		1000
+
+struct aml_clock {
+	__u64 pcr;			/* 90 kHz, its lower 32 bits */
+	__u64 base;
+};
+#define AML_SET_CLOCK		_IOW('o', 55, struct aml_clock)
+
+static void clock_back(struct dpath *dp, struct pbpath *live)
+{
+	struct dmx_stc stc = { 0 };
+	struct aml_clock c = { .base = 1 };
+	int ms = live->clock_owed_ms;
+	u32 to;
+	long r;
+
+	live->clock_owed_ms = 0;
+	if (!dp->stc)
+		return;
+	r = dmx_call(dp->stc, DMX_GET_STC, &stc);
+	to = (u32)(div_u64(stc.stc, stc.base ? stc.base : 1) - (u64)ms * 90);
+	if (!r && ms <= CLOCK_STEP_MS) {
+		c.pcr = (u32)(to - CLOCK_PAST_MS * 90);
+		r = dmx_call(dp->stc, AML_SET_CLOCK, &c);
+	}
+	if (!r) {
+		c.pcr = to;
+		r = dmx_call(dp->stc, AML_SET_CLOCK, &c);
+	}
+	if (r || debug)
+		say("demux%d: clock set back by %d ms (%ld)", live->node, ms, r);
+}
+
 /* a pcr or pes time stamp: 33 bits of 90 kHz */
 #define TS_MASK		((1ULL << 33) - 1)
 
@@ -2859,6 +2990,9 @@ static bool node_has_pids(int node)
 }
 
 static DECLARE_WAIT_QUEUE_HEAD(paths_wq);	/* a path went down */
+
+static void ahead_claim(struct dpath *dp);
+static void ahead_unclaim(int node);
 
 static void path_down(struct dpath *dp)
 {
@@ -2903,6 +3037,10 @@ static void path_down(struct dpath *dp)
 	if (staying)
 		av_release_held();
 
+	if (dp->ahead) {
+		dp->ahead = false;
+		ahead_unclaim(node);
+	}
 	tap_close(dp);
 	if (dp->dvr) {
 		own_close(dp->dvr);
@@ -3180,6 +3318,8 @@ static void path_up(struct dpath *dp, int node, struct decf *fresh)
 			    rank(&dec[i].par) == r && !shadow_on(dp, &dec[i]) &&
 			    &dec[i] != fresh)
 				restore(&dec[i]);
+	if (!same && live && live->delayed && !live->pace.buf)
+		ahead_claim(dp);
 	tap_sync(dp);
 	av_release_held();
 
@@ -3299,6 +3439,13 @@ static void out_pause(struct dpath *dp)
 	dp->wrote_ns = now;
 }
 
+static ssize_t dvr_write(struct file *f, const char *b, size_t n)
+{
+	ssize_t w = playpump_write(f, b, n);
+
+	return w == -ENODEV ? kwrite(f, b, n) : w;
+}
+
 static void feed_one(struct dpath *dp, struct file **dvr, int sh, const char *b, size_t n,
 		     bool patient)
 {
@@ -3318,7 +3465,7 @@ static void feed_one(struct dpath *dp, struct file **dvr, int sh, const char *b,
 		get_file(out);
 		if (FEED_STOPS_WITH_OWNER)
 			mutex_unlock(&lock);
-		w = kwrite(out, b + done, n - done);
+		w = dvr_write(out, b + done, n - done);
 		if (FEED_STOPS_WITH_OWNER)
 			mutex_lock(&lock);
 		fput(out);
@@ -4078,7 +4225,7 @@ static int cwlog_head(char *b, size_t n, const struct cwlog *c)
 static ssize_t latecw_show(MODATTR_CONST struct module_attribute *a, MODATTR_OWNER *k,
 			   char *buf)
 {
-	static const char *const result[] = { "raised", "limit", "max", "fixed" };
+	static const char *const result[] = { "raised", "limit", "max" };
 	struct cwlog c;
 	unsigned long flags;
 	unsigned int i, n0;
@@ -4701,7 +4848,11 @@ static bool mosaic_starting(void)
  *
  * HiSilicon and Amlogic decoders take large pieces. Elsewhere - Broadcom - the
  * sizes are enigma2's SoftCSA ones: 32 KB, and 4 KB while the sound is MPEG,
- * whose decoders there have tiny buffers and run dry on large, rare writes.
+ * whose decoders there have tiny buffers and run dry on large, rare writes. So
+ * does the one that passes AC3 through on the ARM drivers that hide their names:
+ * it keeps two frames or less in hand and skips one each time they are used up.
+ * There full batches are opened ahead of their time, see live_early(), and 4 KB
+ * go out where that cannot be.
  *
  * Not while the pace runs: it spreads its writes out in small pieces anyway,
  * and the rest of a block kept back for the least would come out as a late
@@ -4712,9 +4863,9 @@ static bool mosaic_starting(void)
 #endif
 /* what goes out in one round of the worker at most, in ms of its time */
 #define OUT_BUDGET_MS	20
+#define FEED_MIN_SMALL	(4 * 1024)
 #ifndef DMXCSA_FEED_BIG
 #define FEED_MIN	(32 * 1024)
-#define FEED_MIN_MPEG	(4 * 1024)
 #define BYPASS_MPEG	1	/* enigma2's AUDIO_SET_BYPASS_MODE for MPEG audio */
 
 /* the sound decoder of the path's own decoder plays MPEG audio */
@@ -4733,12 +4884,15 @@ static bool audio_mpeg(void)
 }
 #endif
 
-static size_t feed_min(void)
+/* steady: in small pieces whatever the sound, see the feed_steady switch */
+static size_t feed_min(bool steady)
 {
+	if (steady)
+		return FEED_MIN_SMALL;
 #ifdef DMXCSA_FEED_BIG
 	return BUFSZ;
 #else
-	return audio_mpeg() ? FEED_MIN_MPEG : FEED_MIN;
+	return audio_mpeg() ? FEED_MIN_SMALL : FEED_MIN;
 #endif
 }
 
@@ -4788,6 +4942,363 @@ static void find_big_cpus(void)
 	cpumask_clear(&big_cpus);
 }
 #endif
+
+/* ------------------------------------------------ waiting for a late word */
+
+/*
+ * Where a period starts whose word has not come yet, the stream of a path
+ * stops right there and goes on with the same packet once the word is there.
+ * Nothing is lost for a late word then, whatever the delay is set to, and
+ * nothing changes places. What came meanwhile follows as far as it is due.
+ *
+ * It waits for as long as the delay can grow. Nor does it wait on when the
+ * packets ahead show that the word in force opens them, the service keeping
+ * its word, or that the parity changed in stray packets only.
+ *
+ * A decoder runs dry meanwhile and the picture stands, as it does for the
+ * raise of the delay that follows anyway: so the raise is made as the word
+ * comes, before anything goes out, and the two are one pause. When nothing is
+ * worth waiting for any more, a file takes what was held back as it is, while
+ * a decoder would stay behind by it for good: there it is left out and the
+ * stream goes on at the delay it had.
+ *
+ * A picture or a sound userspace plays itself is read like a recording but has
+ * to stay with the rest of the service: it waits by the rules of the decoder.
+ * Those take their own pid only, what goes into a file or over the network has
+ * the pat or several pids.
+ */
+#define LOOK_AHEAD_MS	1000		/* the parity has to have changed by then */
+#define WAIT_TELL_MS	20		/* shorter: only looked ahead, not waited */
+#define SKIP_MIN_MS	100		/* not worth a jump in the stream */
+#define SOUND_GAP_MS	500		/* a player's sound, after a wait */
+
+/* what this path carries is played right away, by the decoder or by userspace */
+static bool path_plays(struct pbpath *p, const u8 *data, size_t len)
+{
+	u16 first = 0;
+	size_t i;
+
+	if (p->decoder)
+		return true;
+	for (i = 0; !p->wait.file && i + TS_LEN <= len; i += TS_LEN) {
+		u16 pid = ((data[i + 1] & 0x1f) << 8) | data[i + 2];
+
+		if (data[i] != 0x47)
+			continue;
+		if (!pid)
+			p->wait.file = true;
+		/* two scrambled pids with a payload */
+		if (!(data[i + 3] & 0x80) || !(data[i + 3] & 0x10))
+			continue;
+		if (first && pid != first)
+			p->wait.file = true;
+		first = pid;
+	}
+	return !p->wait.file;
+}
+
+static void wait_over(struct pbpath *p, const char *why)
+{
+	struct pbwait *w = &p->wait;
+	int ms = (int)div_u64(now_ns() - w->since, NSEC_PER_MSEC);
+
+	w->on = false;
+	if (!w->file)
+		p->line.held_ms = 0;
+	if (ms < WAIT_TELL_MS)
+		return;
+	st_waits[p->decoder]++;
+	st_wait_ms[p->decoder] = max(st_wait_ms[p->decoder], ms);
+	if (debug)
+		say("demux%d: %s waited %d ms for its cw: %s", p->node,
+		    p->decoder ? "decoder" : "reader", ms, why);
+}
+
+/* what was held back too long to be played is left out */
+static void wait_skip(struct pbpath *p)
+{
+	size_t n = p->wait.len + line_skip(&p->line, now_ns(), nd[p->node].ms);
+
+	p->wait.len = 0;
+	if (debug)
+		say("demux%d: %s goes on %zu KB further ahead", p->node,
+		    p->decoder ? "decoder" : "reader", n >> 10);
+}
+
+/* look through what is held back and what follows it: true where the word in
+ * force opens it */
+static bool wait_look(struct pbpath *p, struct engine *e, int ahead_ms, bool *stray)
+{
+	struct pbwait *w = &p->wait;
+	u8 pkt[TS_LEN];
+	size_t n;
+	u64 at;
+
+	if (!w->looked) {
+		w->looked = true;
+		memset(&w->look, 0, sizeof(w->look));
+		line_look_start(&p->line, &w->cur);
+		for (n = w->off; n + TS_LEN <= w->off + w->len; n += TS_LEN)
+			if (engine_look(e, &w->look, w->buf + n))
+				return true;
+	}
+	while (!w->look.done && line_look(&w->cur, pkt, &at)) {
+		if (engine_look(e, &w->look, pkt))
+			return true;
+		if (!w->look.turned && at > w->ns + (u64)ahead_ms * NSEC_PER_MSEC) {
+			*stray = true;
+			break;
+		}
+	}
+	return false;
+}
+
+/* The word a path that plays waited for came: true when nothing goes out yet. */
+static bool wait_came(struct pbpath *p, u64 due)
+{
+	struct pbwait *w = &p->wait;
+	struct engine *e = p->eng[w->slot];
+	bool behind = now_ns() - due > (u64)SKIP_MIN_MS * NSEC_PER_MSEC, stray = false;
+	int parity;
+	u64 word = e ? engine_waited(e, &parity) : 0;
+	u8 cw[8];
+
+	if (!word) {
+		/* another service, or none */
+		if (behind)
+			wait_skip(p);
+		return behind;
+	}
+	w->looked = false;
+	if (wait_look(p, e, LOOK_AHEAD_MS, &stray)) {
+		if (word > due) {
+			engine_cw(e, parity, cw);
+			node_late(p->node, (int)div_u64(word - due, NSEC_PER_MSEC), parity, cw);
+		}
+		if (!p->decoder && now_ns() - w->since > (u64)SKIP_MIN_MS * NSEC_PER_MSEC) {
+			/* userspace went on playing until it ran dry: only a gap in
+			 * the sound makes it take up the clock again */
+			w->len = 0;
+			line_skip(&p->line, w->ns + (u64)SOUND_GAP_MS * NSEC_PER_MSEC, 0);
+			return true;
+		}
+		return now_ns() - w->ns < (u64)nd[p->node].ms * NSEC_PER_MSEC;
+	}
+	/* it does not open the period, or nothing in hand can tell */
+	if (w->look.misses < 2 || !behind)
+		return false;
+	engine_skip(e, due);
+	wait_skip(p);
+	return true;
+}
+
+/*
+ * How much of what is due may go out. kept: it lies in the path's buffer, what
+ * may not go out is kept back there first and then waited for. Under the lock,
+ * a decoder's under its rd_lock as well.
+ */
+static size_t path_gate(struct pbpath *p, const u8 *data, size_t len, u64 arrived_ns, bool kept)
+{
+	u64 due = arrived_ns + (u64)nd[p->node].ms * NSEC_PER_MSEC;
+	struct pbwait *w = &p->wait;
+	int i, who = -1, ahead = LOOK_AHEAD_MS;
+	bool stray = false, plays;
+	size_t ok = len, n;
+
+	/* with the delay switched off a late word costs its period */
+	if (!nd[p->node].automatic)
+		return len;
+	plays = path_plays(p, data, len);
+	for (i = 0; i < MAX_SLOTS; i++) {
+		if (!p->eng[i] || slot_dmx(&slots[i]) != p->node)
+			continue;
+		n = engine_gate(p->eng[i], data, len, due);
+		if (n < ok) {
+			ok = n;
+			who = i;
+		}
+	}
+	if (ok) {
+		if (w->on) {
+			wait_over(p, "it came");
+			if (plays && wait_came(p, due))
+				return 0;
+		}
+		return ok;
+	}
+	/* kept back first, then waited for */
+	if (!kept)
+		return 0;
+
+	if (!w->on || w->slot != who) {
+		if (!w->on)
+			w->since = now_ns();
+		w->on = true;
+		w->slot = who;
+		w->looked = false;
+		p->line.held_ms = MAX_DELAY_MS;
+	}
+	/* what plays is not held up to tell stray packets: what the delay has in
+	 * hand has to do */
+	if (plays)
+		ahead = clamp(nd[p->node].ms, AUTO_START_MS, LOOK_AHEAD_MS);
+	if (wait_look(p, p->eng[who], ahead, &stray)) {
+		engine_pass(p->eng[who], 0);
+		wait_over(p, "the one in force goes on");
+		return len;
+	}
+	if (stray) {
+		engine_pass(p->eng[who], due);
+		wait_over(p, "stray packets, not a new period");
+		return len;
+	}
+	if (now_ns() - arrived_ns < (u64)MAX_DELAY_MS * NSEC_PER_MSEC)
+		return 0;
+	wait_over(p, "it did not come");
+	if (plays && now_ns() - due > (u64)SKIP_MIN_MS * NSEC_PER_MSEC) {
+		engine_skip(p->eng[who], due);
+		wait_skip(p);
+		return 0;
+	}
+	engine_pass(p->eng[who], 0);
+	return len;
+}
+
+/* the rest of what was taken off the line, from ok on, is kept back; false
+ * without the memory for it */
+static bool path_keep(struct pbpath *p, const u8 *data, size_t ok, size_t len)
+{
+	struct pbwait *w = &p->wait;
+
+	if (!w->buf)
+		w->buf = vmalloc(p->decoder ? BUFSZ : RBUFSZ);
+	if (!w->buf)
+		return false;
+	memcpy(w->buf, data + ok, len - ok);
+	w->off = 0;
+	w->ns = p->line.out_ns;
+	w->end_ns = p->line.out_end_ns;
+	WRITE_ONCE(w->len, len - ok);
+	return true;
+}
+
+/*
+ * Small pieces at an even pace and full batches for the descrambler at once:
+ * what waits out the delay is opened while it waits, a batch at a time, and goes
+ * out piece by piece as it comes due. Only as long as the word in force opens
+ * the stream. A word that is not there yet has until then to come, and only then
+ * is it late.
+ */
+#define EARLY_BATCH	(128 * TS_LEN)
+#define EARLY_LAST_MS	20		/* opened this long before it is due, full or not */
+#define OUT_PIECE	(16 * TS_LEN)
+
+/* how far ahead of its time, 0 = not */
+static int live_early(const struct pbpath *live)
+{
+	int i, ms = min(nd[live->node].ms, AUTO_START_MS);
+	bool open = false;
+
+	if (!live->steady || live->pace.buf || live->prebuffer_ms || live->wait.on ||
+	    ms <= EARLY_LAST_MS)
+		return 0;
+	for (i = 0; i < MAX_SLOTS; i++) {
+		if (!live->eng[i] || !slots[i].used || slot_dmx(&slots[i]) != live->node ||
+		    slots[i].algo != ALGO_CSA_ALT)
+			continue;
+		if (!engine_open(live->eng[i]))
+			return 0;
+		open = true;
+	}
+	return open ? ms : 0;
+}
+
+/* when the part up to n of len bytes had arrived */
+static u64 part_ns(u64 from, u64 to, size_t n, size_t len)
+{
+	return to > from && len ? from + div_u64((to - from) * n, len) : from;
+}
+
+static void out_push(struct pbpath *live, const u8 *b, size_t len)
+{
+	size_t n, m;
+
+	for (n = 0; n < len; n += m) {
+		m = min_t(size_t, len - n, OUT_PIECE);
+		if (!line_push(&live->out, b + n, m,
+			       part_ns(live->took_ns, live->took_end_ns, n, len),
+			       nd[live->node].ms))
+			drop_note(live->node, DROP_LINE_FULL, 1, m,
+				  line_used(&live->out) >> 10, live->out.size >> 10);
+	}
+}
+
+/* to the decoder with what has come due; a pace that took over finds it empty */
+static void out_due(struct dpath *dp, struct pbpath *live)
+{
+	int ms = live->pace.buf ? 0 : nd[live->node].ms;
+	size_t m;
+
+	while ((m = line_take(&live->out, (u8 *)dp->obuf, BUFSZ, now_ns(), ms)))
+		feed(dp, dp->obuf, m);
+}
+
+/* What goes on to the decoder next, into buf. Under the lock and rd_lock. */
+static size_t live_take(struct pbpath *live, u8 *buf)
+{
+	struct pbwait *w = &live->wait;
+	int early = live_early(live), ms = nd[live->node].ms;
+	size_t m, ok;
+
+	if (w->len) {
+		bool due = now_ns() - w->ns >= (u64)ms * NSEC_PER_MSEC;
+
+		if (!due && !early)
+			return 0;
+		m = path_gate(live, w->buf + w->off, w->len, w->ns, due);
+		if (m) {
+			memcpy(buf, w->buf + w->off, m);
+			live->took_ns = w->ns;
+			live->took_end_ns = part_ns(w->ns, w->end_ns, m, w->len);
+			if (live->steady)
+				w->ns = live->took_end_ns;
+			w->off += m;
+			WRITE_ONCE(w->len, w->len - m);
+			return m;
+		}
+		/* still held, unless it was left out */
+		if (w->len)
+			return 0;
+		ms = nd[live->node].ms;
+		early = live_early(live);
+	}
+	/* the prebuffer: nothing goes before the first packets are that much
+	 * older than the delay, then all that is due; behind the pace it is the
+	 * pace's to hold, see pace_out() */
+	if (live->prebuffer_ms && !live->pace.buf &&
+	    line_ready(&live->line, now_ns(), nd[live->node].ms + live->prebuffer_ms, 1, 0))
+		live->prebuffer_ms = 0;
+	if (live->prebuffer_ms && !live->pace.buf)
+		return 0;
+	if (early ? !line_ready(&live->line, now_ns(), ms - early, EARLY_BATCH,
+				early - EARLY_LAST_MS) :
+		    !line_ready(&live->line, now_ns(), ms,
+				live->pace.buf ? 1 : feed_min(live->steady),
+				live->pace.buf ? 0 : DMXCSA_FEED_WAIT_MS))
+		return 0;
+	m = line_take(&live->line, buf, early ? EARLY_BATCH : BUFSZ, now_ns(), ms - early);
+	live->took_ns = live->line.out_ns;
+	live->took_end_ns = live->line.out_end_ns;
+	ok = m ? path_gate(live, buf, m, live->line.out_ns, false) : 0;
+	if (ok == m || !path_keep(live, buf, ok, m))
+		return m;
+	if (live->steady) {
+		live->took_end_ns = part_ns(live->took_ns, live->took_end_ns, ok, m);
+		w->ns = live->took_end_ns;
+	}
+	/* all of it kept: looked into at once, it may go out after all */
+	return ok ? ok : live_take(live, buf);
+}
 
 /*
  * One read of the tap, the time it went unread before and the read itself
@@ -4869,7 +5380,8 @@ static ssize_t tap_read(struct dpath *dp, struct pbpath *live, char *buf)
 	if (live && live->watch.on && !dp->nx)
 		tap_watch(live);
 	if (live && live->delayed &&
-	    !line_push(&live->line, buf, n, end, nd[dp->node].ms + live->prebuffer_ms))
+	    !line_push(&live->line, buf, n, end, nd[dp->node].ms + live->prebuffer_ms +
+		       (READ_ONCE(live->wait.len) ? MAX_DELAY_MS : 0)))
 		drop_note(dp->node, DROP_LINE_FULL, 1, n, line_used(&live->line) >> 10,
 			  live->line.size >> 10);
 	cost_ns[COST_CHECK] += now_ns() - end;
@@ -4965,6 +5477,7 @@ static void reader_prio(struct task_struct *t)
  * events, the held words.
  */
 static void tap_look_into(struct dpath *dp);
+static void ahead_take(struct dpath *dp);
 
 static int worker_fn(void *arg)
 {
@@ -5029,6 +5542,9 @@ static int worker_fn(void *arg)
 				path_up(spare, want, NULL);
 		}
 
+		if (dp->ahead && (READ_ONCE(dp->ahead_go) || time_after(jiffies, dp->ahead_until)))
+			ahead_take(dp);
+
 		/* the pace starts anew after the wait, as after a zap */
 		hold = mosaic_starting();
 		if (held && !hold) {
@@ -5067,6 +5583,8 @@ static int worker_fn(void *arg)
 		if (n > 0 && gathered < GATHER_MAX)
 			goto unlock;
 		gathered = 0;
+		if (RAISE_SETS_CLOCK && live && live->clock_owed_ms)
+			clock_back(dp, live);
 		/* the reader's drops are its own to tell */
 		skipped = live && live->delayed ? live->line.skips : 0;
 		start = now_ns();
@@ -5079,21 +5597,12 @@ static int worker_fn(void *arg)
 				busy = true;
 				break;
 			}
+			if (live->steady && live->pace.buf)
+				out_due(dp, live);
 			u64 t = now_ns();
 
 			mutex_lock(&dp->rd_lock);
-			/* the prebuffer: nothing goes before the first packets are
-			 * that much older than the delay, then all that is due;
-			 * behind the pace it is the pace's to hold, see pace_out() */
-			if (live->prebuffer_ms && !live->pace.buf &&
-			    line_ready(&live->line, now_ns(), nd[live->node].ms + live->prebuffer_ms, 1, 0))
-				live->prebuffer_ms = 0;
-			if ((!live->prebuffer_ms || live->pace.buf) &&
-			    line_ready(&live->line, now_ns(), nd[live->node].ms,
-				       live->pace.buf ? 1 : feed_min(),
-				       live->pace.buf ? 0 : DMXCSA_FEED_WAIT_MS))
-				m = line_take(&live->line, dp->obuf, BUFSZ, now_ns(),
-					      nd[live->node].ms);
+			m = live_take(live, (u8 *)dp->obuf);
 			mutex_unlock(&dp->rd_lock);
 			cost_ns[COST_TAKE] += now_ns() - t;
 			if (!m)
@@ -5122,7 +5631,10 @@ static int worker_fn(void *arg)
 					    live->node, live->prebuffer_set);
 			}
 			path_run(live, (u8 *)dp->obuf, m);
-			if (!live->pace.buf) {
+			if (live->steady && !live->pace.buf) {
+				out_push(live, (u8 *)dp->obuf, m);
+				out_due(dp, live);
+			} else if (!live->pace.buf) {
 				feed(dp, dp->obuf, m);
 			} else {
 				size_t lost = pace_push(live, (u8 *)dp->obuf, m, now_ns());
@@ -5137,6 +5649,8 @@ static int worker_fn(void *arg)
 					pace_out(dp, live);
 			}
 		}
+		if (live && live->steady && dp->dvr && !hold)
+			out_due(dp, live);
 		/* taken past a head that had fallen behind for good */
 		if (live && live->delayed && live->line.skips > skipped)
 			drop_note(live->node, DROP_LINE_SKIP, live->line.skips - skipped, 0, 0, 0);
@@ -5467,8 +5981,19 @@ static ssize_t rdr_through(struct file *f, char __user *ubuf, size_t len,
 	i = rdr_index(f);
 	if (i >= 0) {
 		p = rdr[i].p;
-		if (!p && ret >= TS_LEN && node_has_alt(node))
+		/* switched off: the reader gets what the driver hands it, a path
+		 * it had goes as the decoder's does */
+		if (p && !enabled) {
+			unsigned long flags;
+
+			spin_lock_irqsave(&rdrlock, flags);
+			rdr[i].p = NULL;
+			spin_unlock_irqrestore(&rdrlock, flags);
+			path_free(p);
+			p = NULL;
+		} else if (!p && enabled && ret >= TS_LEN && node_has_alt(node)) {
 			p = rdr[i].p = path_new(node, false);
+		}
 	}
 	if (!p) {
 		mutex_unlock(&lock);
@@ -5500,7 +6025,8 @@ static ssize_t rdr_through(struct file *f, char __user *ubuf, size_t len,
 		if (copy_from_user(rbuf, ubuf + off, chunk))
 			break;
 		rdr_feed(i, node, rbuf, chunk);
-		line_push(&p->line, rbuf, chunk, now_ns(), nd[node].ms);
+		line_push(&p->line, rbuf, chunk, now_ns(),
+			  nd[node].ms + (p->wait.len ? MAX_DELAY_MS : 0));
 		off += chunk;
 	}
 
@@ -5510,22 +6036,42 @@ static ssize_t rdr_through(struct file *f, char __user *ubuf, size_t len,
 	 * read, same as the worker's OUT_BUDGET_MS round. */
 	start = now_ns();
 	while (out + TS_LEN <= len) {
-		size_t m;
+		struct pbwait *w = &p->wait;
+		u8 *b = rbuf;
+		size_t m, ok;
 
 		if (now_ns() - start > (u64)OUT_BUDGET_MS * NSEC_PER_MSEC)
 			break;
-		m = line_take(&p->line, rbuf, min_t(size_t, len - out, RBUFSZ),
-			      now_ns(), nd[node].ms);
+		if (w->len) {
+			/* kept back before: it goes first */
+			if (now_ns() - w->ns < (u64)nd[node].ms * NSEC_PER_MSEC)
+				break;
+			b = w->buf + w->off;
+			m = min(w->len, len - out);
+			m -= m % TS_LEN;
+			m = path_gate(p, b, m, w->ns, true);
+			w->off += m;
+			w->len -= m;
+		} else {
+			m = line_take(&p->line, rbuf, min_t(size_t, len - out, RBUFSZ),
+				      now_ns(), nd[node].ms);
+			ok = m ? path_gate(p, rbuf, m, p->line.out_ns, false) : 0;
+			if (ok < m && path_keep(p, rbuf, ok, m)) {
+				m = ok;
+				if (!m)
+					continue;
+			}
+		}
 		if (!m)
 			break;
-		path_run(p, rbuf, m);
-		if (copy_to_user(ubuf + out, rbuf, m))
+		path_run(p, b, m);
+		if (copy_to_user(ubuf + out, b, m))
 			break;
 		out += m;
 	}
 	st_rd_reads++;
 	st_rd_bytes += out;
-	*pending = !line_empty(&p->line);
+	*pending = !line_empty(&p->line) || p->wait.len;
 	mutex_unlock(&lock);
 
 	if (out)
@@ -6246,7 +6792,7 @@ static bool stc_ioctl(struct file *f, unsigned long arg, long *ret)
 	if (!sh)
 		return false;
 
-	*ret = dmx_orig(sh, DMX_GET_STC, arg);
+	*ret = dmx_raw(sh, DMX_GET_STC, arg);
 	fput(sh);
 	if (*ret)
 		return false;
@@ -6398,11 +6944,23 @@ static bool dmx_usable(const struct dvb_device *d)
 	return d->type == DVB_DEVICE_DEMUX && fo && fops_ioctl(fo) && fo->release && fo->read;
 }
 
+/* functions out of a module, where the ordinary nodes run dvb-core's */
+static bool driver_own(const struct file_operations *fo)
+{
+	struct module *m, *core;
+
+	preempt_disable();
+	m = dmxcsa_module_at((unsigned long)fops_ioctl(fo));
+	core = dmxcsa_module_at((unsigned long)dmx_orig);
+	preempt_enable();
+	return m && m != core;
+}
+
 static int hook_dmx(void)
 {
 	struct dvb_adapter *adaps[MAX_ADAPTERS];
-	struct dvb_device *ref = NULL;
-	int i, a, n, ret = 0, nodes = 0;
+	struct dvb_device *ref = NULL, *own = NULL;
+	int i, a, n, ret = 0, nodes = 0, n_own = 0;
 	u32 reg = 0, nofile = 0;
 
 	for (i = 0; i < MAX_NODES; i++)
@@ -6428,6 +6986,7 @@ static int hook_dmx(void)
 		dmx_orig = fops_ioctl(ref->fops);
 		dmx_release_orig = ref->fops->release;
 		dmx_read_orig = ref->fops->read;
+		nx_demux(ref);
 	}
 	for (a = 0; a < n; a++) {
 		struct dvb_adapter *adap = adaps[a];
@@ -6444,6 +7003,10 @@ static int hook_dmx(void)
 			 * add: left out, as a node without a device file */
 			if (fops_ioctl(fo) != dmx_orig || fo->release != dmx_release_orig ||
 			    fo->read != dmx_read_orig) {
+				if (driver_own(fo)) {
+					own = d;
+					n_own++;
+				}
 				say("demux%d runs other functions (ioctl %ps, read %ps, release %ps), it is left out",
 				    d->id, fops_ioctl(fo), fo->read, fo->release);
 				if (d->id < MAX_NODES) {
@@ -6481,6 +7044,15 @@ static int hook_dmx(void)
 			dmx_minor[i] = -1;
 			say("demux%d has no device file, it is left out", i);
 		}
+	}
+	/* the only node of the driver's own, behind all others: that one */
+	if (n_own == 1 && own->id == nodes - 1 && own->id > 0 && own->id < MAX_NODES &&
+	    (shadow < 0 || shadow == own->id) && (!nofile || dev_file(own, "demux"))) {
+		dvr_node = shadow = own->id;
+		shadow_fixed = true;
+		dmx_minor[shadow] = node_minor(own, "demux");
+		dvr_refused = ~(u64)(1U << shadow);
+		say("demux%d is the driver's own, only its dvr leads to the decoder", shadow);
 	}
 	/* "last", given at load or built in for a box whose driver leads only
 	 * the last node to its decoder */
@@ -6573,12 +7145,15 @@ static void unhook_dmx(void)
 struct fccdev {
 	struct file *f;		/* userspace's, from its first call to its release */
 	int fe, vpid, vtype;
+	bool started;		/* it keeps its picture ready */
+	bool clear;		/* its service is not scrambled */
+	unsigned long driving_jif;
+	bool played;		/* ours, and its picture decoder started */
 	bool driving;		/* the device feeds the decoder */
 	bool taken;		/* we feed it instead, through flt */
 	bool pending;		/* ours, the decoder file not open again yet */
 	bool given_up;		/* taking it failed; not again until the next hand-over */
 	unsigned long pending_jif;
-	u32 gen;		/* which taking-over the entry is in */
 	struct file *flt;
 	int node;
 };
@@ -6590,8 +7165,10 @@ static long (*fcc_orig)(struct file *, unsigned int, unsigned long);
 static int (*fcc_release_orig)(struct inode *, struct file *);
 static DEFINE_MUTEX(fcc_mtx);	/* fcc[]; taken before the path lock */
 static atomic_t fcc_inflight = ATOMIC_INIT(0);
-static u32 fcc_gen;
 static u64 st_fcc_taken;
+
+static void ahead_go(int node);
+static void ahead_wake(void);
 
 static struct fccdev *fcc_of(struct file *f, bool create)
 {
@@ -6612,25 +7189,44 @@ static struct fccdev *fcc_of(struct file *f, bool create)
 	return NULL;
 }
 
-/* the node on the device's tuner that has the picture pid as one of ours */
+/*
+ * The node on the device's tuner that has the picture pid as one of ours.
+ * Loaded while a player runs, we have not seen the tuner of a node in use
+ * since before, and userspace sets it again only when it takes the node anew.
+ * With no node known on the device's tuner, the one such node that has the
+ * pid is on it.
+ */
 static int fcc_node(const struct fccdev *c)
 {
+	int n, unknown = -1, n_unknown = 0;
+	bool alt, tuner_known = false;
 	unsigned long flags;
-	bool alt;
-	int n;
 
 	if (c->fe < 0 || c->vpid <= 0 || c->vpid >= 0x1fff)
 		return -1;
 	for (n = 0; n < n_nodes; n++) {
-		if (is_shadow(n) || foreign_src[n] != c->fe)
+		int src = READ_ONCE(foreign_src[n]);
+
+		if (is_shadow(n) || (src >= 0 && src != c->fe))
 			continue;
+		if (src >= 0)
+			tuner_known = true;
 		spin_lock_irqsave(&slotlock, flags);
 		alt = pid_ours(n, c->vpid, DMX_PES_VIDEO0);
 		spin_unlock_irqrestore(&slotlock, flags);
-		if (alt)
+		if (!alt)
+			continue;
+		if (src >= 0)
 			return n;
+		unknown = n;
+		n_unknown++;
 	}
-	return -1;
+	if (tuner_known || n_unknown != 1)
+		return -1;
+	/* the tap goes by it as well */
+	WRITE_ONCE(foreign_src[unknown], c->fe);
+	say("demux%d: tuner %d, as the fast channel change has it", unknown, c->fe);
+	return unknown;
 }
 
 /* the first picture decoder's file as userspace keeps it open */
@@ -6699,60 +7295,50 @@ static struct file *fcc_take(struct fccdev *c, bool driving)
 	c->flt = flt;
 	c->node = node;
 	c->taken = true;
+	c->played = false;
 	c->driving = c->pending = false;
-	c->gen = ++fcc_gen;
 	return vf;
 }
 
 /*
- * Start the picture as userspace does. Freezing it first waits - on a Vu+
- * about 1.7 s, whatever comes - so it goes without the lock, and the rest
- * only if the entry is still in this taking-over. The freeze goes through a
- * file of our own, opened for reading next to userspace's: through that one
- * the decoder stayed open all the while, and a channel change in between
- * left userspace unable to open it again for the next service - no picture.
- * Called and returns with fcc_mtx held.
+ * Start the picture as userspace does. Userspace has let its decoder go by
+ * now, though the picture was still to come, and may do so again at any time:
+ * the Vu+ driver then takes the decoder for playing. Frozen like that it waits
+ * 1.8 s for a first picture of a decoder that does not run, and a play does
+ * not start it - no picture until the next channel change. So it is stopped
+ * first, and userspace's calls wait until it is started. Called with fcc_mtx
+ * held.
  */
 static void fcc_play(struct fccdev *c, struct file *vf)
 {
+	static const struct { unsigned int cmd; unsigned long arg; } seq[] = {
+		{ VIDEO_STOP, 1 }, { VIDEO_FREEZE, 0 }, { VIDEO_PLAY, 0 },
+		{ VIDEO_SLOWMOTION, 0 }, { VIDEO_FAST_FORWARD, 0 }, { VIDEO_CONTINUE, 0 },
+	};
 	struct avdev *a = av_of(vf);
-	struct file *rf = a ? open_dev("video", a->id, O_RDONLY) : NULL;
-	u32 gen = c->gen;
 	long ret;
+	int i;
 
-	if (rf) {
-		fput(vf);
-		vf = NULL;
-	}
-	mutex_unlock(&fcc_mtx);
-	if (rf) {
-		down_read(&av_sem);
-		ret = a->orig(rf, VIDEO_FREEZE, 0);
-		up_read(&av_sem);
-		if (debug > 1)
-			pr_info("dmxcsa: video%d %p (ours) ioctl %02x -> %ld\n", a->id, rf,
-				_IOC_NR(VIDEO_FREEZE), ret);
-	} else {
-		av_ioctl_hook(vf, VIDEO_FREEZE, 0);
-	}
-	mutex_lock(&fcc_mtx);
-	if (c->taken && c->gen == gen) {
-		if (!vf)
-			vf = video_user_get();
-		if (vf) {
-			av_ioctl_hook(vf, VIDEO_PLAY, 0);
-			av_ioctl_hook(vf, VIDEO_SLOWMOTION, 0);
-			av_ioctl_hook(vf, VIDEO_FAST_FORWARD, 0);
-			av_ioctl_hook(vf, VIDEO_CONTINUE, 0);
-			st_fcc_taken++;
-			say("demux%d: picture pid %04x taken off the fast channel change",
-			    c->node, c->vpid);
+	if (a) {
+		atomic_inc(&av_inflight);
+		down_write(&av_sem);
+		for (i = 0; i < ARRAY_SIZE(seq); i++) {
+			ret = a->orig(vf, seq[i].cmd, seq[i].arg);
+			if (!ret)
+				av_note(a, vf, seq[i].cmd, seq[i].arg);
+			if (debug > 1)
+				pr_info("dmxcsa: video%d %p (ours) ioctl %02x -> %ld\n", a->id, vf,
+					_IOC_NR(seq[i].cmd), ret);
 		}
+		up_write(&av_sem);
+		atomic_dec(&av_inflight);
+		st_fcc_taken++;
+		c->played = true;
+		ahead_go(c->node);
+		say("demux%d: picture pid %04x taken off the fast channel change",
+		    c->node, c->vpid);
 	}
-	if (vf)
-		fput(vf);
-	if (rf)
-		fput(rf);
+	fput(vf);
 }
 
 /*
@@ -6847,8 +7433,11 @@ static long fcc_ioctl_hook(struct file *f, unsigned int cmd, unsigned long arg)
 			break;
 		}
 		ret = fcc_orig(f, cmd, arg);
-		if (!ret && c)
+		if (!ret && c) {
 			c->driving = true;
+			c->driving_jif = jiffies;
+			ahead_wake();
+		}
 		break;
 	case FCC_DECODER_STOP:
 		if (c && (c->taken || c->pending)) {
@@ -6868,6 +7457,11 @@ static long fcc_ioctl_hook(struct file *f, unsigned int cmd, unsigned long arg)
 			c->driving = c->pending = false;
 		}
 		ret = fcc_orig(f, cmd, arg);
+		if (c) {
+			c->started = cmd == FCC_START && !ret;
+			c->clear = false;
+		}
+		ahead_wake();
 		break;
 	default:
 		ret = fcc_orig(f, cmd, arg);
@@ -6977,8 +7571,7 @@ static void fcc_work_fn(struct work_struct *w)
 		}
 		if (vf)
 			fcc_play(c, vf);
-		/* fcc_play() lets go of the lock: look again */
-		if (c->f && c->pending && (!wait || time_before(c->pending_jif + 2 * HZ, due))) {
+		if (c->pending && (!wait || time_before(c->pending_jif + 2 * HZ, due))) {
 			due = c->pending_jif + 2 * HZ;
 			wait = true;
 		}
@@ -6992,6 +7585,474 @@ static void fcc_work_fn(struct work_struct *w)
 	if (wait)
 		queue_delayed_work(system_long_wq, &fcc_dwork,
 				   time_after(due, jiffies) ? due - jiffies + 1 : 1);
+}
+
+/*
+ * The services next in line, kept ready. The device hands its picture over at
+ * once because it has the last key frame in hand; ours began with the zap,
+ * waited for the next key frame and then for that one's time, 1.3 to 4.8 s in
+ * all. So while a device keeps a csa-alt service ready, a recpump of ours reads
+ * that service along, scrambled as it comes, the last AHEAD_MS of it. A key
+ * frame is told by the random access flag, which is never scrambled. On the
+ * channel change the path takes the recpump over with what it has read, and
+ * starts at the youngest key frame whose time has come, leaving out the sound
+ * before it. By how much that is behind the live stream is the delay the path
+ * starts with.
+ */
+static int ahead_on = 1;
+module_param_named(fcc_ahead, ahead_on, int, 0644);
+MODULE_PARM_DESC(fcc_ahead, "0/1");
+
+#define AHEAD_MAX	3
+#define AHEAD_MS	4000
+#define AHEAD_WAIT_MS	1500	/* for the picture decoder */
+#define AHEAD_KEYS	8
+#define AHEAD_HAND_MS	100	/* what goes out at once beyond the key frame's time */
+#define AHEAD_SOUND_MS	150	/* the sound starts that much before it */
+#define AHEAD_EARLY_MS	5000	/* that long for the first word of a service tuned to */
+#define AHEAD_PTS_MS	700	/* from a key frame to its time, when it cannot be told */
+
+struct ahead {
+	struct nxtap *nx;		/* NULL = free */
+	int node, band;
+	u16 vpid;
+	u16 pid[MAX_PIDS];
+	int npid;
+	bool claimed;			/* a path waits to take it over */
+	bool early;			/* read before its first word came */
+	bool clear;			/* what it reads is not scrambled */
+	struct line line;
+	u8 carry[TS_LEN];
+	size_t carry_n;
+};
+
+static struct ahead ahead[AHEAD_MAX];
+static DEFINE_MUTEX(ahead_mtx);		/* ahead[]; the innermost mutex */
+static struct task_struct *ahead_task;
+static u8 *ahead_buf;			/* under ahead_mtx */
+
+static void ahead_close(struct ahead *a)
+{
+	if (!a->nx)
+		return;
+	nx_close(a->nx);
+	line_free(&a->line);
+	memset(a, 0, sizeof(*a));
+}
+
+/* what its recpump holds goes into the line, what is too old leaves it */
+static void ahead_read(struct ahead *a)
+{
+	int run, i;
+
+	for (run = 0; run < 32; run++) {
+		size_t have = a->carry_n, rest;
+		ssize_t n;
+
+		memcpy(ahead_buf, a->carry, have);
+		n = nx_read(a->nx, (char *)ahead_buf + have, BUFSZ - have);
+		if (n <= 0)
+			break;
+		n += have;
+		rest = n % TS_LEN;
+		memcpy(a->carry, ahead_buf + n - rest, rest);
+		a->carry_n = rest;
+		line_push(&a->line, ahead_buf, n - rest, now_ns(), AHEAD_MS);
+		for (i = 0; a->early && i + TS_LEN <= n - rest; i += TS_LEN) {
+			const u8 *q = ahead_buf + i;
+
+			if ((((q[1] & 0x1f) << 8) | q[2]) == a->vpid && (q[3] & 0x10) &&
+			    !(q[3] & 0xc0))
+				a->clear = true;
+		}
+		if (n < BUFSZ)
+			break;
+	}
+	line_skip(&a->line, now_ns(), AHEAD_MS);
+}
+
+/* the pids of the slot that has the picture pid */
+static int ahead_pids(int node, u16 vpid, u16 *pid)
+{
+	unsigned long flags;
+	struct slot *s;
+	int n = 0;
+
+	spin_lock_irqsave(&slotlock, flags);
+	s = slot_for_pid(node, vpid);
+	if (s) {
+		n = s->npid;
+		memcpy(pid, s->pid, sizeof(s->pid));
+	}
+	spin_unlock_irqrestore(&slotlock, flags);
+	return n;
+}
+
+/*
+ * A service just tuned to, not kept ready before: its words come some time
+ * after its stream, and nothing tells before them that it is ours. Read along
+ * from the start its first key frame need not be waited for after the first
+ * word. Its pids are those of the decoder filters on the device's tuner. Gives
+ * the node, -1 when there is nothing to read. Under fcc_mtx.
+ */
+static int ahead_early(const struct fccdev *c, u16 *pid, int *npid)
+{
+	unsigned long flags;
+	int i, j, n, node = -1;
+
+	if (c->clear || c->taken || c->fe < 0 || c->vpid <= 0 || c->vpid >= 0x1fff ||
+	    time_after(jiffies, c->driving_jif + msecs_to_jiffies(AHEAD_EARLY_MS)))
+		return -1;
+	spin_lock_irqsave(&slotlock, flags);
+	for (n = 0; n < n_nodes && node < 0; n++) {
+		if (READ_ONCE(foreign_src[n]) != c->fe || is_shadow(n) ||
+		    slot_any_pid(n, c->vpid))
+			continue;
+		pid[0] = c->vpid;
+		*npid = 1;
+		for (i = 0; i < MAX_DEC; i++) {
+			u16 p = dec[i].par.pid;
+
+			if (!dec[i].f || dec[i].gone || dec[i].node != n || dec[i].par.pes_type > 4)
+				continue;
+			node = n;
+			for (j = 0; j < *npid && pid[j] != p; j++)
+				;
+			if (j == *npid && j < MAX_PIDS)
+				pid[(*npid)++] = p;
+		}
+	}
+	spin_unlock_irqrestore(&slotlock, flags);
+	return node;
+}
+
+/* a recpump for each csa-alt service a device keeps ready, and for no other -
+ * but for the one just tuned to, until it is known what it is */
+static void ahead_plan(void)
+{
+	struct { int node; u16 vpid; bool early; int npid; u16 pid[MAX_PIDS]; } want[MAX_FCC];
+	int n = 0, i, j, band, npid;
+	u16 pid[MAX_PIDS];
+
+	mutex_lock(&fcc_mtx);
+	mutex_lock(&ahead_mtx);
+	for (i = 0; i < AHEAD_MAX; i++)
+		for (j = 0; ahead[i].nx && ahead[i].clear && j < MAX_FCC; j++)
+			if (fcc[j].f && fcc[j].driving && fcc[j].vpid == ahead[i].vpid)
+				fcc[j].clear = true;
+	mutex_unlock(&ahead_mtx);
+	for (i = 0; i < MAX_FCC; i++) {
+		struct fccdev *c = &fcc[i];
+		int node;
+
+		if (!c->f || !c->started || !enabled ||
+		    !READ_ONCE(ahead_on) || !nx_usable())
+			continue;
+		node = fcc_node(c);
+		want[n].early = node < 0 && c->driving;
+		if (want[n].early)
+			node = ahead_early(c, want[n].pid, &want[n].npid);
+		/* taken over, it is the path's once that is up */
+		if (node < 0 || ((c->taken || c->driving) && path_of(node)))
+			continue;
+		want[n].node = node;
+		want[n++].vpid = c->vpid;
+	}
+	mutex_unlock(&fcc_mtx);
+
+	mutex_lock(&ahead_mtx);
+	for (i = 0; i < AHEAD_MAX; i++) {
+		struct ahead *a = &ahead[i];
+
+		if (!a->nx || a->claimed)
+			continue;
+		for (j = 0; j < n && (want[j].node != a->node || want[j].vpid != a->vpid); j++)
+			;
+		if (j == n)
+			ahead_close(a);
+	}
+	for (j = 0; j < n; j++) {
+		struct ahead *a = NULL, *spare = NULL;
+
+		for (i = 0; i < AHEAD_MAX; i++) {
+			if (ahead[i].nx && ahead[i].node == want[j].node)
+				a = &ahead[i];
+			else if (!ahead[i].nx && !spare)
+				spare = &ahead[i];
+		}
+		if (want[j].early) {
+			npid = want[j].npid;
+			memcpy(pid, want[j].pid, sizeof(pid));
+		} else {
+			npid = ahead_pids(want[j].node, want[j].vpid, pid);
+		}
+		if (!npid || (a && (a->claimed || (a->npid == npid &&
+						   !memcmp(a->pid, pid, npid * sizeof(*pid))))))
+			continue;
+		if (!a) {
+			int src = foreign_src[want[j].node];
+
+			band = nx_band(want[j].node, src, dvr_src_base);
+			if (!spare || band < 0 || fe_vtuner(src))
+				continue;
+			a = spare;
+			if (line_init(&a->line, AHEAD_MS))
+				continue;
+			a->nx = nx_open(band);
+			if (!a->nx) {
+				line_free(&a->line);
+				continue;
+			}
+			a->node = want[j].node;
+			a->band = band;
+			a->vpid = want[j].vpid;
+			a->early = want[j].early;
+			if (debug)
+				say("demux%d: picture pid %04x %s", a->node, a->vpid,
+				    a->early ? "read from its start" : "kept ready");
+		}
+		a->npid = npid;
+		memcpy(a->pid, pid, sizeof(a->pid));
+		nx_pids(a->nx, pid, npid);
+	}
+	mutex_unlock(&ahead_mtx);
+}
+
+static int ahead_fn(void *arg)
+{
+	unsigned long next = jiffies;
+	int i, n;
+
+	while (!kthread_should_stop()) {
+		if (!time_before(jiffies, next)) {
+			ahead_plan();
+			next = jiffies + HZ / 10;
+		}
+		n = 0;
+		mutex_lock(&ahead_mtx);
+		for (i = 0; i < AHEAD_MAX; i++)
+			if (ahead[i].nx) {
+				ahead_read(&ahead[i]);
+				n++;
+			}
+		mutex_unlock(&ahead_mtx);
+		if (n)
+			msleep_interruptible(10);
+		else
+			schedule_timeout_interruptible(HZ / 10);
+	}
+	mutex_lock(&ahead_mtx);
+	for (i = 0; i < AHEAD_MAX; i++)
+		ahead_close(&ahead[i]);
+	mutex_unlock(&ahead_mtx);
+	return 0;
+}
+
+static void ahead_wake(void)
+{
+	if (ahead_task)
+		wake_up_process(ahead_task);
+}
+
+static struct ahead *ahead_of(int node)
+{
+	int i;
+
+	for (i = 0; i < AHEAD_MAX; i++)
+		if (ahead[i].nx && ahead[i].node == node)
+			return &ahead[i];
+	return NULL;
+}
+
+/* a path that starts on a service kept ready waits for its picture decoder:
+ * what came before that would be lost. Under the lock. */
+static void ahead_claim(struct dpath *dp)
+{
+	struct ahead *a;
+	int i;
+
+	if (!ahead_task || !READ_ONCE(ahead_on) || !nd[dp->node].automatic ||
+	    nd[dp->node].paths != 1)
+		return;
+	mutex_lock(&ahead_mtx);
+	a = ahead_of(dp->node);
+	for (i = 0; a && i < MAX_FCC; i++) {
+		const struct fccdev *c = &fcc[i];
+
+		if (!READ_ONCE(c->f) || READ_ONCE(c->vpid) != a->vpid ||
+		    !(READ_ONCE(c->pending) || READ_ONCE(c->taken) || READ_ONCE(c->driving)))
+			continue;
+		a->claimed = true;
+		dp->ahead = true;
+		dp->ahead_until = jiffies + msecs_to_jiffies(AHEAD_WAIT_MS);
+		WRITE_ONCE(dp->ahead_go, READ_ONCE(c->taken) && READ_ONCE(c->played));
+		break;
+	}
+	mutex_unlock(&ahead_mtx);
+}
+
+static void ahead_unclaim(int node)
+{
+	struct ahead *a;
+
+	mutex_lock(&ahead_mtx);
+	a = ahead_of(node);
+	if (a)
+		a->claimed = false;
+	mutex_unlock(&ahead_mtx);
+}
+
+/* the picture decoder of a node started */
+static void ahead_go(int node)
+{
+	int i;
+
+	for (i = 0; i < MAX_PATHS; i++)
+		if (paths[i].node == node) {
+			WRITE_ONCE(paths[i].ahead_go, true);
+			if (worker[i])
+				wake_up_process(worker[i]);
+		}
+}
+
+struct ahead_key {
+	struct line_cur cur;
+	u64 ns, due_ns;		/* when it came, when its time is by the stream's clock */
+	bool told;
+};
+
+/*
+ * Into the path's line from the youngest key frame on whose time had come when
+ * now - delay was live; the delay is set to fit. Gives the delay, -1 when there
+ * is no key frame.
+ */
+static int ahead_fill(struct dpath *dp, struct pbpath *live, struct ahead *a, int delay_ms)
+{
+	struct ahead_key key[AHEAD_KEYS], *k = NULL;
+	u64 now = now_ns(), ns, pcr = 0, pts, last = 0;
+	struct slot *s = slot_for_pid(a->node, a->vpid);
+	struct line_cur cur, at;
+	u8 pkt[TS_LEN];
+	size_t m = 0;
+	int n = 0, i, ms;
+
+	line_look_start(&a->line, &cur);
+	for (at = cur; line_look(&cur, pkt, &ns); at = cur) {
+		u16 pid = ((pkt[1] & 0x1f) << 8) | pkt[2];
+		int lead = AHEAD_PTS_MS;
+		bool told = false;
+
+		ts_pcr(pkt, &pcr);
+		if (pid != a->vpid || !(pkt[3] & 0x20) || !pkt[4] || !(pkt[5] & 0x40))
+			continue;
+		if (pcr && s && dmxcsa_peek_pts(s, pkt, &pts)) {
+			u64 d = div_u64((pts - pcr) & TS_MASK, 90);
+
+			if (d < AHEAD_MS) {
+				lead = d;
+				told = true;
+			}
+		}
+		/* before the first word's period, nothing opens it */
+		if (a->early && !told)
+			continue;
+		if (n == AHEAD_KEYS)
+			memmove(key, key + 1, --n * sizeof(*key));
+		key[n].cur = at;
+		key[n].ns = ns;
+		key[n].due_ns = ns + (u64)lead * NSEC_PER_MSEC;
+		key[n++].told = told;
+	}
+	if (!n)
+		return -1;
+	for (i = n - 1; i >= 0 && !k; i--)
+		if (now >= key[i].due_ns + (u64)(delay_ms + AHEAD_HAND_MS) * NSEC_PER_MSEC)
+			k = &key[i];
+	if (!k)
+		k = &key[0];
+	ms = max_t(int, delay_ms, (int)div_s64((s64)(now - k->due_ns), NSEC_PER_MSEC) - AHEAD_HAND_MS);
+
+	cur = k->cur;
+	while (line_look(&cur, pkt, &ns)) {
+		u16 pid = ((pkt[1] & 0x1f) << 8) | pkt[2];
+
+		if (pid != a->vpid && ns + (u64)AHEAD_SOUND_MS * NSEC_PER_MSEC < k->due_ns)
+			continue;
+		if (m && (ns != last || m + TS_LEN > BUFSZ)) {
+			line_push(&live->line, (u8 *)dp->obuf, m, last, ms);
+			m = 0;
+		}
+		memcpy(dp->obuf + m, pkt, TS_LEN);
+		m += TS_LEN;
+		last = ns;
+	}
+	if (m)
+		line_push(&live->line, (u8 *)dp->obuf, m, last, ms);
+	say("demux%d: starts %u ms back on a key frame kept ready, %d of %d, its time %u ms after it%s, delay %d ms",
+	    dp->node, (unsigned int)div_u64(now - k->ns, NSEC_PER_MSEC), (int)(k - key) + 1, n,
+	    (unsigned int)div_u64(k->due_ns - k->ns, NSEC_PER_MSEC), k->told ? "" : " (guessed)", ms);
+	return ms;
+}
+
+/* the path takes over what was kept ready, the recpump with it. Under the lock,
+ * by the path's own worker. */
+static void ahead_take(struct dpath *dp)
+{
+	struct pbpath *live = dp->live;
+	struct ahead *a;
+	int ms;
+
+	dp->ahead = false;
+	mutex_lock(&dp->rd_lock);
+	mutex_lock(&ahead_mtx);
+	a = ahead_of(dp->node);
+	if (a && live && live->delayed && !tap_up(dp)) {
+		ahead_read(a);
+		if (nd[dp->node].paths == 1) {
+			ms = ahead_fill(dp, live, a, nd[dp->node].ms);
+			if (ms > 0)
+				nd[dp->node].ms = min(ms, MAX_DELAY_MS);
+		}
+		dp->nx = a->nx;
+		WRITE_ONCE(dp->nx_band, a->band);
+		dp->read_ns = 0;
+		dp->carry_n = 0;
+		dp->waiting = 0;
+		a->nx = NULL;
+		line_free(&a->line);
+		memset(a, 0, sizeof(*a));
+	} else if (a) {
+		a->claimed = false;
+	}
+	mutex_unlock(&ahead_mtx);
+	mutex_unlock(&dp->rd_lock);
+	tap_sync(dp);
+}
+
+static void ahead_start(void)
+{
+	struct task_struct *t;
+
+	if (!n_fcc_fops || !nx_usable())
+		return;
+	ahead_buf = vmalloc(BUFSZ);
+	if (!ahead_buf)
+		return;
+	t = kthread_create(ahead_fn, NULL, "dmxcsa-fcc");
+	if (IS_ERR(t))
+		return;
+	reader_prio(t);
+	ahead_task = t;
+	wake_up_process(t);
+}
+
+static void ahead_stop(void)
+{
+	if (ahead_task)
+		kthread_stop(ahead_task);
+	ahead_task = NULL;
+	vfree(ahead_buf);
+	ahead_buf = NULL;
 }
 
 /*
@@ -7571,8 +8632,16 @@ static void show_since_load(struct seq_file *m)
 		   div_u64(cost_ns[COST_RUN] - min(cost_ns[COST_RUN], cost_ns[COST_CSA]), NSEC_PER_MSEC),
 		   div_u64(cost_ns[COST_CSA], NSEC_PER_MSEC),
 		   div_u64(cost_ns[COST_FEED], NSEC_PER_MSEC), cost_batches, cost_lanes);
+	if (st_waits[1]) {
+		label(m, "waited");
+		seq_printf(m, "%llu times for a word of the decoder's, %d ms at most\n",
+			   st_waits[1], st_wait_ms[1]);
+	}
 	label(m, "readers");
 	seq_printf(m, "%llu reads, %llu bytes", st_rd_reads, st_rd_bytes);
+	if (st_waits[0])
+		seq_printf(m, ", waited %llu times for a word, %d ms at most",
+			   st_waits[0], st_wait_ms[0]);
 	if (st_rd_fed)
 		seq_printf(m, ", %llu KB read along for the decoder", st_rd_fed >> 10);
 	seq_putc(m, '\n');
@@ -7710,6 +8779,9 @@ static void show_service(struct seq_file *m, int npaths, const char *video)
 			   live->line.dropped,
 			   FEED_STOPS_WITH_OWNER && READ_ONCE(dp->feed_held) ?
 			   ", held back while the owner stopped its filters" : "");
+		if (live->steady && !live->pace.buf && nd[dp->node].ms > EARLY_LAST_MS)
+			seq_printf(m, CONT "descrambled ahead, %zu KB ready\n",
+				   line_used(&live->out) >> 10);
 	}
 
 	label(m, "tap");
@@ -7778,14 +8850,14 @@ static void show_decoders(struct seq_file *m)
 	if (n_fcc_fops) {
 		label(m, "fcc");
 		seq_printf(m, "%d devices\n", n_fcc_fops);
-		mutex_lock(&fcc_mtx);
+		/* a look without fcc_mtx: that is taken before the lock we are
+		 * under, and whoever holds it may wait for the lock */
 		for (i = 0; debug && i < MAX_FCC; i++)
 			if (fcc[i].f && fcc[i].vpid > 0)
 				seq_printf(m, CONT "tuner %d pid %04x %s\n", fcc[i].fe, fcc[i].vpid,
 					   fcc[i].taken ? "taken over" :
 					   fcc[i].pending ? "waiting for the decoder" :
 					   fcc[i].driving ? "on the decoder" : "kept ready");
-		mutex_unlock(&fcc_mtx);
 	}
 	label(m, "in use");
 	first = true;
@@ -7915,10 +8987,13 @@ static int show(struct seq_file *m, void *v)
 		seq_printf(m, "%d ms", delay);
 	else
 		seq_puts(m, "off");
-	seq_printf(m, ", rebind %d, relink %d, pace %d, tap %d KB, feed %zu KB/%d ms", rebind,
-		   relink, pace_on,
-		   clamp(READ_ONCE(tap_kb), 64, 8192), feed_min() >> 10,
-		   DMXCSA_FEED_WAIT_MS);
+	seq_printf(m, ", rebind %d, relink %d, pace %d, tap %d KB, feed ", rebind,
+		   relink, pace_on, clamp(READ_ONCE(tap_kb), 64, 8192));
+	if (steady_wanted() && (READ_ONCE(delay) < 0 || READ_ONCE(delay) > EARLY_LAST_MS))
+		seq_puts(m, "steady, descrambled ahead");
+	else
+		seq_printf(m, "%zu KB/%d ms", feed_min(steady_wanted()) >> 10,
+			   DMXCSA_FEED_WAIT_MS);
 	if (READ_ONCE(prebuffer))
 		seq_printf(m, ", prebuffer %d ms", clamp(READ_ONCE(prebuffer), 0, PREBUFFER_MAX_MS));
 	seq_puts(m, dvr_by_open ? ", dvr taken by opening it\n" : "\n");
@@ -8364,6 +9439,8 @@ static int __init dmxcsa_init(void)
 		wake_up_process(t);
 	}
 
+	ahead_start();
+
 	say("ready: %d ca nodes, shadow demux%d", ncah, shadow);
 	if (!cpumask_empty(&big_cpus))
 		say("workers on the %u big cores", cpumask_weight(&big_cpus));
@@ -8405,6 +9482,7 @@ static void __exit dmxcsa_exit(void)
 	stm_pti_exit();
 	unhook_ca_nodes();
 	unhook_fcc();
+	ahead_stop();
 	for (i = MAX_PATHS - 1; i >= 0; i--)
 		if (reader[i])
 			kthread_stop(reader[i]);
