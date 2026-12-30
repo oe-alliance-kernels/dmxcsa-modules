@@ -379,6 +379,10 @@ void dmxcsa_resync(int node);
 
 void say(const char *fmt, ...) __printf(1, 2);
 
+struct file;
+/* a file by name from the root of init, see files.c */
+struct file *dmx_open(const char *name, int flags);
+
 /* csa_kernel.c */
 void dmxcsa_decrypt(const struct dvbcsa_bs_key_s *, const struct dvbcsa_bs_batch_s *,
 		    unsigned int, struct dvbcsa_bs_pkt_buf *);

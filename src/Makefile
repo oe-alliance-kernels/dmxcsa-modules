@@ -179,9 +179,9 @@ endif
 # and the delay line are the same, and status.c writes what both show
 ifneq ($(CONFIG_ARCH_KRONOS),)
   dmxcsa-cnxt := y
-  dmxcsa-objs := cnxt/cnxt.o engine.o line.o delay.o words.o status.o params.o
+  dmxcsa-objs := cnxt/cnxt.o engine.o line.o delay.o words.o status.o params.o files.o
 else
-  dmxcsa-objs := dvb/dvb.o engine.o line.o delay.o words.o status.o params.o
+  dmxcsa-objs := dvb/dvb.o engine.o line.o delay.o words.o status.o params.o files.o
 endif
 dmxcsa-objs += csa_neon.o \
 	libdvbcsa/src/dvbcsa_block.o \
@@ -210,6 +210,14 @@ ccflags-y += -I$(src) -I$(src)/libdvbcsa/src \
 # Android kernels keep the file calls we make behind a symbol namespace
 ifneq ($(shell grep -qs VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver $(objtree)/Module.symvers && echo y),)
   ccflags-y += -DDMXCSA_VFS_NS
+endif
+
+# file_open_root() comes in three forms, see files.c: dentry and vfsmount
+# (3.x), the same with a mode (4.x), a struct path (5.12 on)
+ifneq ($(shell grep -qs "file_open_root.const struct path" $(srctree)/include/linux/fs.h && echo y),)
+  ccflags-y += -DDMXCSA_OPEN_ROOT_PATH
+else ifneq ($(shell grep -s -A1 "file_open_root.struct dentry" $(srctree)/include/linux/fs.h | grep -qs umode_t && echo y),)
+  ccflags-y += -DDMXCSA_OPEN_ROOT_MODE
 endif
 
 # __module_address is no longer exported on newer kernels (5.15); there it

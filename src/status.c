@@ -372,7 +372,7 @@ static int local_offset(s64 t)
 		tz_read_jif = jiffies;
 		if (!tz_buf)
 			tz_buf = kmalloc(TZ_MAX, GFP_KERNEL);
-		f = tz_buf ? filp_open(TZ_FILE, O_RDONLY, 0) : ERR_PTR(-ENOMEM);
+		f = tz_buf ? dmx_open(TZ_FILE, O_RDONLY) : ERR_PTR(-ENOMEM);
 		if (!IS_ERR(f)) {
 			n = tz_read(f, (char *)tz_buf, TZ_MAX);
 			filp_close(f, NULL);

@@ -1744,7 +1744,7 @@ static ssize_t kwrite(struct file *f, const char *b, size_t n)
 /* a small file of a driver as text, trimmed; false if it is missing or empty */
 static bool file_text(const char *path, char *b, size_t size)
 {
-	struct file *f = filp_open(path, O_RDONLY, 0);
+	struct file *f = dmx_open(path, O_RDONLY);
 	ssize_t n;
 	char *s;
 
@@ -1835,7 +1835,7 @@ static int dvr_src_base = DMX_SOURCE_DVR0;
 
 static void read_dvr_src_base(void)
 {
-	struct file *f = filp_open("/proc/stb/frontend/dvr_source_offset", O_RDONLY, 0);
+	struct file *f = dmx_open("/proc/stb/frontend/dvr_source_offset", O_RDONLY);
 	char b[16];
 	ssize_t n;
 	int v;
@@ -4839,7 +4839,7 @@ static bool decodermode_mosaic(void)
 	if (next && time_before(jiffies, next))
 		return mosaic;
 	next = jiffies + max(1UL, msecs_to_jiffies(20));
-	f = filp_open("/proc/stb/video/decodermode", O_RDONLY, 0);
+	f = dmx_open("/proc/stb/video/decodermode", O_RDONLY);
 	if (IS_ERR(f))
 		return mosaic = false;
 	n = kread(f, b, sizeof(b) - 1);
@@ -6757,7 +6757,7 @@ static int find_adapters(struct dvb_adapter **a)
 
 	for (i = 0; i < MAX_NODES && n < MAX_ADAPTERS; i++) {
 		snprintf(name, sizeof(name), "/dev/dvb/adapter%d/demux%d", adapter, i);
-		f = filp_open(name, O_RDONLY | O_NONBLOCK, 0);
+		f = dmx_open(name, O_RDONLY | O_NONBLOCK);
 		if (IS_ERR(f))
 			continue;
 		/* a node of the driver's own functions keeps something else
@@ -8169,7 +8169,7 @@ static unsigned int fixed_khz(void)
 	if (khz)
 		return khz;
 #endif
-	f = filp_open("/sys/devices/platform/brcmstb/cpu_khz", O_RDONLY, 0);
+	f = dmx_open("/sys/devices/platform/brcmstb/cpu_khz", O_RDONLY);
 	if (!IS_ERR(f)) {
 		n = kread(f, b, sizeof(b) - 1);
 		filp_close(f, NULL);
@@ -9107,7 +9107,16 @@ static const struct dmxcsa_backend be = {
 /* whether a device file is there, and its minor if it has an inode */
 static bool dev_lookup(const char *name, int *minor)
 {
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 28)
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 0, 0)
+	/* O_PATH: the name only, the driver is not opened */
+	struct file *f = dmx_open(name, O_PATH);
+
+	if (IS_ERR(f))
+		return false;
+	if (f->f_path.dentry->d_inode)
+		*minor = iminor(f->f_path.dentry->d_inode);
+	filp_close(f, NULL);
+#elif LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 28)
 	struct path p;
 
 	if (kern_path(name, LOOKUP_FOLLOW, &p))
@@ -9191,7 +9200,7 @@ static struct file *open_dev(const char *kind, int nr, int flags)
 	struct file *f;
 
 	snprintf(name, sizeof(name), "/dev/dvb/adapter%d/%s%d", adapter, kind, nr);
-	f = filp_open(name, flags, 0);
+	f = dmx_open(name, flags);
 	if (IS_ERR(f)) {
 		say("open %s failed (%ld)", name, PTR_ERR(f));
 		return NULL;
@@ -9211,9 +9220,9 @@ static struct file *open_dvr(int nr, long *err)
 	struct file *f;
 
 	snprintf(name, sizeof(name), "/dev/dvb/adapter%d/dvr%d", adapter, nr);
-	f = filp_open(name, O_WRONLY | O_NONBLOCK, 0);
+	f = dmx_open(name, O_WRONLY | O_NONBLOCK);
 	if (IS_ERR(f) && PTR_ERR(f) == -EINVAL) {
-		f = filp_open(name, O_WRONLY, 0);
+		f = dmx_open(name, O_WRONLY);
 		if (!IS_ERR(f)) {
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(2, 6, 30)
 			spin_lock(&f->f_lock);
