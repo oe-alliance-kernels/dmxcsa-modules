@@ -3076,16 +3076,105 @@ static bool tap_up(const struct dpath *dp)
 	return dp->tap || dp->nx;
 }
 
+/* a pid off the tap's list, the last one takes its place with all its counts */
+static void tap_pid_off(struct dpath *dp, int i)
+{
+	unsigned long *bits[] = { &dp->gone, &dp->lost, &dp->readded };
+	int last = dp->tap_n - 1, k;
+
+	dp->tap_pid[i] = dp->tap_pid[last];
+	dp->tap_cc[i] = dp->tap_cc[last];
+	dp->tap_last[i] = dp->tap_last[last];
+	dp->tap_gap[i] = dp->tap_gap[last];
+	dp->tap_seen[i] = dp->tap_seen[last];
+	dp->gone_at[i] = dp->gone_at[last];
+	for (k = 0; k < 3; k++) {
+		if (test_bit(last, bits[k]))
+			set_bit(i, bits[k]);
+		else
+			clear_bit(i, bits[k]);
+		clear_bit(last, bits[k]);
+	}
+	WRITE_ONCE(dp->tap_n, last);
+}
+
+static void tap_pid_on(struct dpath *dp, u16 pid)
+{
+	int i = dp->tap_n;
+
+	dp->tap_pid[i] = pid;
+	dp->tap_cc[i] = TAP_CC_NONE;
+	dp->tap_last[i] = dp->tap_pkts;
+	dp->tap_gap[i] = 0;
+	dp->tap_seen[i] = 0;
+	clear_bit(i, &dp->gone);
+	clear_bit(i, &dp->lost);
+	clear_bit(i, &dp->readded);
+	WRITE_ONCE(dp->tap_n, i + 1);
+}
+
+static bool pid_in(const u16 *list, int n, u16 pid)
+{
+	while (n--)
+		if (list[n] == pid)
+			return true;
+	return false;
+}
+
+/*
+ * A running tap follows a changed list pid by pid. Its filter set anew would
+ * make the driver throw away what it holds, and the decoder misses that in its
+ * picture. A recpump of our own has its pids already, there only the counts
+ * follow. Under rd_lock; false = set the tap up in full: none of its pids
+ * stays, or the driver refused one.
+ */
+static bool tap_follow(struct dpath *dp, const u16 *want, int n)
+{
+	int i, kept = 0;
+	u16 pid;
+
+	if (!dp->nx && (!dp->tap || dp->tap_rec != tap_as_recording))
+		return false;
+	for (i = 0; i < dp->tap_n; i++)
+		kept += pid_in(want, n, dp->tap_pid[i]);
+	if (!kept)
+		return false;
+
+	for (i = dp->tap_n - 1; i >= 0; i--) {
+		pid = dp->tap_pid[i];
+		if (pid_in(want, n, pid))
+			continue;
+		if (!dp->nx && dmx_call(dp->tap, DMX_REMOVE_PID, &pid))
+			return false;
+		tap_pid_off(dp, i);
+	}
+	for (i = 0; i < n; i++) {
+		pid = want[i];
+		if (pid_in(dp->tap_pid, dp->tap_n, pid))
+			continue;
+		if (!dp->nx && dmx_call(dp->tap, DMX_ADD_PID, &pid))
+			return false;
+		tap_pid_on(dp, pid);
+	}
+	/* silent so far: the new list gets its time too, see tap_look_into() */
+	if (!READ_ONCE(dp->tap_heard)) {
+		dp->tap_jif = jiffies;
+		dp->tap_probed = false;
+	}
+	return true;
+}
+
 /*
  * On a Broadcom Nexus box the tap is a recpump of our own on the parser band
  * of the node's tuner: the driver's hands over in blocks of up to 376 KB, ours
- * evenly. Under rd_lock; 1 = the tap is there, -1 = no recpump to be had,
- * the driver's tap then.
+ * evenly. Under rd_lock; 1 = the tap is there, 2 = it is a new one, -1 = no
+ * recpump to be had, the driver's tap then.
  */
 static int tap_sync_nx(struct dpath *dp, const u16 *want, int n)
 {
 	int src = foreign_src[dp->node];
 	int band = nx_band(dp->node, src, dvr_src_base);
+	int ret = 1;
 
 	/* the band a driver names for a vtuner is no tuner's */
 	if (band >= 0 && !dp->nx && fe_vtuner(src))
@@ -3115,10 +3204,11 @@ static int tap_sync_nx(struct dpath *dp, const u16 *want, int n)
 		dp->read_ns = 0;
 		dp->carry_n = 0;
 		dp->waiting = 0;
+		ret = 2;
 	}
 	if (nx_pids(dp->nx, want, n))
 		say("demux%d: the recpump did not take every pid", dp->node);
-	return 1;
+	return ret;
 }
 
 static void tap_sync(struct dpath *dp)
@@ -3165,7 +3255,10 @@ static void tap_sync(struct dpath *dp)
 	 * until a recpump takes over, see tap_sync_nx() */
 	if (dp->nx && !nx_usable())
 		tap_close_locked(dp);
-	if (nx_usable() && tap_sync_nx(dp, want, n) > 0)
+	ret = nx_usable() ? tap_sync_nx(dp, want, n) : -1;
+	if (ret != 2 && tap_follow(dp, want, n))
+		goto on;
+	if (ret > 0)
 		goto set;
 	if (!dp->tap) {
 		dp->tap = tap_open(dp);
@@ -3219,6 +3312,7 @@ set:
 	dp->tap_jif = jiffies;
 	WRITE_ONCE(dp->tap_heard, false);
 	dp->tap_probed = false;
+on:
 	mutex_unlock(&dp->rd_lock);
 	if (reader[dp->idx])
 		wake_up_process(reader[dp->idx]);
