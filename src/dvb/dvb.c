@@ -6633,24 +6633,27 @@ static int dmx_release_hook(struct inode *ino, struct file *f)
 	return ret;
 }
 
-#define MAX_ADAPTERS	8
+#define MAX_ADAPTERS	16
 
 static struct mutex *dvbdev_mtx;	/* NULL when it cannot be looked up */
 
 /*
  * The dvb adapters, from dvb-core's list. That list and its lock are data
- * symbols, which kallsyms only knows with CONFIG_KALLSYMS_ALL. Without it an
- * open demux node leads to its adapter as well - only to that one, which is
- * the one we serve. Adapters stay while their driver is loaded, so walking
- * one without the lock is safe once boot has registered everything.
+ * symbols, which kallsyms only knows with CONFIG_KALLSYMS_ALL. Without it
+ * each demux file of our adapter leads to its adapter: those are ours, the
+ * other adapters of the Edision kernels (dags), which build without it, among
+ * them, see dev_node(). Adapters stay while their driver is loaded, so
+ * walking one without the lock is safe once boot has registered everything.
  */
 static int find_adapters(struct dvb_adapter **a)
 {
 	struct list_head *list = (void *)kallsyms_lookup_name("dvb_adapter_list");
 	struct dmxdev_filter *flt;
 	struct dvb_adapter *adap;
+	const struct file_operations *first = NULL;
 	struct file *f;
-	int n = 0;
+	char name[64];
+	int i, j, n = 0;
 
 	dvbdev_mtx = (void *)kallsyms_lookup_name("dvbdev_mutex");
 	if (list && dvbdev_mtx) {
@@ -6663,13 +6666,30 @@ static int find_adapters(struct dvb_adapter **a)
 	}
 	dvbdev_mtx = NULL;
 
-	f = open_dev("demux", 0, O_RDONLY | O_NONBLOCK);
-	if (!f)
-		return 0;
-	flt = f->private_data;
-	if (flt && flt->dev && flt->dev->dvbdev && flt->dev->dvbdev->adapter)
-		a[n++] = flt->dev->dvbdev->adapter;
-	filp_close(f, NULL);
+	for (i = 0; i < MAX_NODES && n < MAX_ADAPTERS; i++) {
+		snprintf(name, sizeof(name), "/dev/dvb/adapter%d/demux%d", adapter, i);
+		f = filp_open(name, O_RDONLY | O_NONBLOCK, 0);
+		if (IS_ERR(f))
+			continue;
+		/* a node of the driver's own functions keeps something else
+		 * there: only those that read and close as the first one does */
+		if (!first)
+			first = f->f_op;
+		if (f->f_op->read != first->read || f->f_op->release != first->release) {
+			filp_close(f, NULL);
+			continue;
+		}
+		flt = f->private_data;
+		adap = flt && flt->dev && flt->dev->dvbdev ? flt->dev->dvbdev->adapter : NULL;
+		for (j = 0; adap && j < n; j++)
+			if (a[j] == adap)
+				adap = NULL;
+		if (adap)
+			a[n++] = adap;
+		filp_close(f, NULL);
+	}
+	if (!n)
+		say("no demux file under /dev/dvb/adapter%d", adapter);
 	return n;
 }
 
@@ -9142,10 +9162,17 @@ static int hook_ca_nodes(void)
 
 		list_for_each_entry(d, &adap->device_list, list_head) {
 			bool shared = false;
+			int node;
 
 			if (d->type != DVB_DEVICE_CA || !d->fops)
 				continue;
 			if (!fops_ioctl(d->fops) || ncah >= MAX_CA)
+				continue;
+			/* the number userspace knows it by: on the Edision kernels
+			 * (no dvb-core list, see find_adapters()) every ca is ca0
+			 * of an adapter of its own; with the list, as it always was */
+			node = dvbdev_mtx ? d->id : dev_node(d, "ca");
+			if (node < 0)
 				continue;
 
 			/* never install twice on one fops - that cost us
@@ -9159,7 +9186,7 @@ static int hook_ca_nodes(void)
 			cah[ncah].fops = (struct file_operations *)d->fops;
 			cah[ncah].orig = fops_ioctl(d->fops);
 			cah[ncah].minor = node_minor(d, "ca");
-			cah[ncah].id = d->id;
+			cah[ncah].id = node;
 			cah[ncah].fops->unlocked_ioctl = ca_hook;
 			ncah++;
 		}
