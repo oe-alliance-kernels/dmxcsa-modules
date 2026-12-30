@@ -14,6 +14,11 @@
 #include <linux/ktime.h>
 #include <linux/version.h>
 
+/* strlcpy() is gone from 6.8 on */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
+#define strlcpy(dst, src, n)	strscpy(dst, src, n)
+#endif
+
 /* what 2.6.18 (the dm800, which counts itself 2.6.19) does not have yet; bool
  * and the like come from kcompat.h, which every file sees first */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 20)

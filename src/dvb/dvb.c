@@ -106,11 +106,6 @@
 #define DMX_SET_SOURCE		_IOW('o', 49, int)
 #endif
 
-/* strlcpy() is gone from 6.8 on */
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
-#define strlcpy(dst, src, n)	strscpy(dst, src, n)
-#endif
-
 /* before 2.6.36 there are no system workqueues to queue on: our own stands
  * in for system_long_wq */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 36)
