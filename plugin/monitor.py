@@ -1425,7 +1425,7 @@ class DmxcsaMonitor(Screen):
 			evaluations[key].update(pageStatus)
 		self.evaluations = evaluations
 		self.pages = pages
-		wanted = set(x for page in pages for group in page[1].get("ecms") or [] for x in group)
+		wanted = set(x for page in pages for group in (page[1] or {}).get("ecms") or [] for x in group)
 		self.ecms = {x: y for x, y in self.ecms.items() if x in wanted}  # Not those of a service before or of a fast channel change.
 		if self.page not in evaluations:
 			self.page = "main"
