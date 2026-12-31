@@ -2,7 +2,7 @@
 -- Port of the Enigma2 plugin by keggy6893 (plugin/monitor.py), same layout,
 -- same images, same evaluation. Prototype.
 
-local VERSION = "1.2.0"
+local VERSION = "1.2.1"
 local INTERVAL = 1.0 -- seconds between two readings
 local LEAD_SHORT = 100 -- milliseconds, a word with less lead is shown in yellow
 local ECM_INTERVAL = 0.1 -- the softcam rewrites the ecm.info for each service it serves, often a few 100 ms apart

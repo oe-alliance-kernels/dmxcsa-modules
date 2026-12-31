@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.2.1
+
+- Without a loaded dmxcsa module the monitor no longer raises an error
+  every second and shows that the module is not loaded.
+- New translations: Finnish and Turkish.
+
 ## 1.2.0
 
 - The history bar runs from left to right, the newest second at the
