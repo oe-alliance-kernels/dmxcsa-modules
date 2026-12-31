@@ -13,6 +13,8 @@ DMXCSA_DIR = dmxcsa-modules.git
 DMXCSA_SOURCE = dmxcsa-modules.git
 DMXCSA_SITE = https://github.com/oe-alliance-kernels
 DMXCSA_SITE_METHOD = git
+# a branch or a tag may move: never an older module from the package cache
+DMXCSA_CACHE = NO
 
 # the download's master follows the remote's, even where its pull failed
 define DMXCSA_FETCH_TAGS
@@ -45,5 +47,5 @@ define DMXCSA_INSTALL_CMDS
 	$(INSTALL_DATA) -D $(PKG_BUILD_DIR)/src/dmxcsa.ko $(TARGET_modulesdir)/extra/dmxcsa.ko
 endef
 
-dmxcsa: kernel.do_compile | $(TARGET_DIR)
+dmxcsa: | $(TARGET_DIR)
 	$(call kernel-module)

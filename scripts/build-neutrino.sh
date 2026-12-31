@@ -102,11 +102,15 @@ build_ni() {
 	fi
 	# the kernels of some boxes are packed as uImage
 	[ -x host/bin/mkimage ] || mk host-u-boot || return 1
+	# every box has its own target and stamps, by kernel and name
+	IFS='|' read -r target deps < <(mk -s --no-print-directory "${old[@]}" \
+		--eval='ni-dirs: ; @echo "$(TARGET_DIR)|$(DEPS_DIR)"' ni-dirs | tail -1)
+	[ -n "$target" ] && [ -n "$deps" ] || { echo "no folders for $b" >&2; return 1; }
 	# the Coolstream kernels put their image there
-	mkdir -p root/var/update
-	rm -f .deps/kernel* .deps/dmxcsa
+	mkdir -p "$target/var/update"
+	rm -f "$deps"/kernel* "$deps"/dmxcsa
 	mk "${old[@]}" ${DMXCSA_VERSION:+DMXCSA_VERSION=$DMXCSA_VERSION} dmxcsa || return 1
-	ls -t root/lib/modules/*/extra/dmxcsa.ko | head -1
+	(cd "$BSDIR" && ls -t "${target#"$BSDIR"/}"/lib/modules/*/extra/dmxcsa.ko | head -1)
 }
 
 # ddt: the box goes into config; a toolchain is shared by all boxes of the same
