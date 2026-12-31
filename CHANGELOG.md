@@ -1,91 +1,58 @@
 # Changelog
 
-## 2.2.0-next3
+## 2.2.0
 
-A test version, for a few receivers only. 2.1.0 stays the latest release.
-Once installed it is listed as 2.2.0~next3.
-
-- New: the Coolstream with Neutrino descrambles CSA-ALT: picture,
-  recordings, timeshift, streams and picture in picture (still in
-  progress), all sound tracks included. Needs a current OSCam
-  2.26.12-12092+.
-- Edision receivers: channels with CSA-ALT stayed without picture; the
-  module did not find the demux devices.
-- Neutrino: the module no longer takes a demux that belongs to a tuner.
-  An E4HD Ultra with three tuners lost the third one with "channel not
-  available" or a black picture.
-- Neutrino: recordings showed up as picture in picture in
-  `/sys/module/dmxcsa/outputs`.
-- GTX Combo: the monitor plugin showed the main picture twice, as its
-  own picture in picture. The load figures also count what the main
-  picture's reader descrambles in its own reads: until now the share
-  of the whole box shown by the load line, the since-load and the
-  current service was too low, because the main picture is descrambled
-  in that reader's thread.
-- The notice of a wrong CW no longer shows over the main picture when
-  the CW belongs to a recording or a picture in picture of another
+- New: the Coolstream HD2 with Neutrino descrambles CSA-ALT: picture, all
+  sound tracks, recordings, timeshift and streams. Needs OSCam
+  2.26.12-12092 or newer.
+- New: modules for the AB-COM Two, the Amiko A3, the WeTek Core, Hub and
+  Play, and the SD card images for Allwinner H6 and H616 and Amlogic GXL, X3
+  and X4.
+- Edision receivers, the Optimuss OS2 Plus among them: channels with CSA-ALT
+  play. The module did not find all of their demux and CA devices.
+- When a channel changed its PIDs while it played, or enigma2 took one more
+  of them, the picture broke up for a moment. The PIDs are now followed one
+  by one and the stream goes on.
+- AC3 passed through: the sound no longer skips frames after a late control
+  word raised the delay. The decoders now pause for exactly as long as the
+  delay was raised.
+- Vu+ with fast channel change: the sound now and then stayed silent after a
+  channel change, until the next one, while the picture played.
+- Vu+ with fast channel change and a picture in picture: the main picture
+  zapped to a channel on the transponder of the picture in picture could
+  stay black while its sound played.
+- Neutrino: the module no longer takes a demux that belongs to a tuner. An
+  E4HD Ultra with three tuners lost the third one with "channel not
+  available" or a black picture, and a picture in picture did not start
+  after a swap.
+- The notice of a wrong control word no longer shows over the main picture
+  when the word belongs to a recording or a picture in picture of another
   channel.
-- `/proc/dmxcsa` names what each reader is: main picture, picture in
-  picture, sound, or recording, timeshift or stream.
-- Internal: the module is rebuilt so it can carry a backend for each
-  kind of receiver driver — one for Linux DVB, one for the Coolstream
-  HD2, more to follow. Everything they have in common sits in one
-  place, what is driver-specific in a backend of its own. What the
-  module shows and how it is set up stay the same.
-
-## 2.2.0-next2
-
-A test version, for a few receivers only. 2.1.0 stays the latest release.
-Once installed it is listed as 2.2.0~next2.
-
-- Vu+ with fast channel change: the sound now and then stayed silent after
-  a channel change, until the next one, while the picture played. The
-  sound now starts once the picture has been taken over from the fast
-  channel change.
-- New in `/sys/module/dmxcsa/outputs`:
-  - `fe=` the tuner a picture, recording or stream comes from,
-  - `shadow=` the shadow demux of each decoder, also for picture in picture,
-  - `key=` whether the even or the odd control word is in use,
-  - `lead=` how many ms before its period the last control word came,
-    negative when it came late,
-  - `raised=` how often the automatic delay was raised on this channel,
-  - `ahead=` the delay a channel started with when it came from the fast
-    channel change: it starts on a key frame kept ready, so it runs that
-    far behind live. 0 when it did not start from there.
-  The monitor plugin 1.1.1 shows them.
+- Unloading the module while a program still waits in the driver no longer
+  crashes the receiver. The unload is refused then.
+- New: `/sys/module/dmxcsa/outputs` has a line for each place descrambled
+  data goes to: the main picture, picture in picture, a recording, timeshift
+  or stream, and under DreamOS its own picture in picture and the sound.
+  Each names its channel with transport stream and network, its tuner and
+  shadow demux, the CA system in use, the control words and how early the
+  last one came, the delay and how often it was raised, the picture and its
+  counts. The monitor plugin shows a page for each.
+- `/proc/dmxcsa` names the channel, the transport stream, the network and the
+  CA system in use for each decoder, and for each reader its channel and what
+  it is: main picture, picture in picture, sound, or recording, timeshift or
+  stream.
+- The load figures count what a reader descrambles in its own reads. On the
+  GTX Combo they were far too low, as the main picture is descrambled there.
 - The counts of a channel go on when its decoder starts over after the
   control words came back or the shadow demux moved. They began at 0.
-- `test_cw` takes the control word that is used next, also when the
-  softcam sends the next one early, and every new word until one of them
-  hits, at most four. `bad@demux2` or `3000@demux2` aims it at the
-  channel on that demux only.
-
-## 2.2.0-next1
-
-A test version, for a few receivers only. 2.1.0 stays the latest release.
-Once installed it is listed as 2.2.0~next1.
-
-- New: `/sys/module/dmxcsa/outputs` has a line for each place descrambled
-  data goes to: the main picture, picture in picture, a recording,
-  timeshift or stream, and under DreamOS its own picture in picture and the
-  sound. Each names its channel with transport stream and network, its
-  role, the CA system in use, the control words, the delay, the picture and
-  its counts. The monitor plugin 1.1.0 shows a page for each.
-- `/proc/dmxcsa` names the transport stream, the network and the CA system
-  in use for each decoder, and its own channel for every recording,
-  timeshift and stream.
-- Only the CA system the softcam descrambles with is shown, not every one
-  the channel is sent with.
 - The kernel log lines of late and bad control words and of drops name the
   demux and the channel.
 - PIDs, channels, CA systems and tables are written in upper case, as the
   softcam and ecm.info show them.
-- AC3 passed through: the sound no longer skips frames after a late
-  control word raised the delay. The decoders now pause for exactly as long
-  as the delay was raised.
-- Vu+ with fast channel change and a picture in picture: the main picture
-  zapped to a channel on the transponder of the picture in picture could
-  stay black while its sound played.
+- `test_cw` takes the control word that is used next, also when the softcam
+  sends the next one early. `bad@demux2` or `3000@demux2` aims it at the
+  channel on that demux only.
+- The box info script tells whether enigma2 has a StreamRelay whitelist.
 
 ## 2.1.0
 
