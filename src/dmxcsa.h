@@ -138,7 +138,7 @@ static inline void *vzalloc(unsigned long size)
 /* and what the kernels of dcube (2.6.34) and dm800 (2.6.18) lack, see Makefile */
 #ifdef DMXCSA_NO_USLEEP_RANGE
 #include <linux/delay.h>
-#define usleep_range(min, max)	msleep(((min) + 999) / 1000)
+#define usleep_range(min, max)	msleep(((unsigned long)(min) + 999) / 1000)
 #endif
 #ifdef DMXCSA_NO_KMALLOC_ARRAY
 #include <linux/slab.h>
@@ -238,6 +238,8 @@ static inline void dmxcsa_init_work(struct work_struct *w, void (*fn)(struct wor
 #define INIT_WORK(w, fn)	dmxcsa_init_work(w, fn)
 /* one work struct, with its timer, did both; our delayed works go to the long queue */
 #define delayed_work		work_struct
+#define to_delayed_work(w)	(w)
+#define INIT_DELAYED_WORK(w, f)	INIT_WORK(w, f)
 #define DECLARE_DELAYED_WORK(n, fn)	\
 	struct work_struct n = __WORK_INITIALIZER(n, (void (*)(void *))(fn), &(n))
 #define flush_work(w)		flush_workqueue(system_long_wq)

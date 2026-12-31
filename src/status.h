@@ -6,7 +6,6 @@
 #include <linux/version.h>
 #include <linux/module.h>
 #include <linux/seq_file.h>
-#include <linux/math64.h>
 #include "dmxcsa.h"
 
 /* module attributes are const from 6.14 on */

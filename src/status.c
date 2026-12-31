@@ -15,7 +15,6 @@
 #include <linux/ktime.h>
 #include <linux/hrtimer.h>
 #include <linux/sysfs.h>
-#include <linux/math64.h>
 #include <linux/uaccess.h>
 #include <linux/version.h>
 #include <linux/proc_fs.h>

@@ -12,7 +12,6 @@
 #include <linux/ktime.h>
 #include <linux/string.h>
 #include <linux/vmalloc.h>
-#include <linux/math64.h>
 #include <linux/uaccess.h>
 
 #include "dmxcsa.h"

@@ -1091,7 +1091,7 @@ void engine_descramble(struct engine *e, u8 *data, size_t len, bool keep_unopene
 {
 	u64 t;
 
-	if (current->flags & PF_KTHREAD) {
+	if (in_kthread()) {
 		engine_run(e, data, len, keep_unopened);
 		return;
 	}

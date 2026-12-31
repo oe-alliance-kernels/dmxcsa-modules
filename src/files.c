@@ -8,10 +8,12 @@
  * without an initramfs that is the root they always had.
  */
 #include <linux/fs.h>
-#include <linux/fs_struct.h>
-#include <linux/pid_namespace.h>
 #include <linux/sched.h>
 #include <linux/version.h>
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(3, 0, 0)
+#include <linux/fs_struct.h>
+#include <linux/pid_namespace.h>
+#endif
 /* task_lock() moved here in 4.11 */
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 11, 0)
 #include <linux/sched/task.h>
