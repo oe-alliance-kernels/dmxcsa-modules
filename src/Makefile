@@ -134,17 +134,22 @@ ifneq ($(family-feed-wait),)
 endif
 
 # What the build was made from, after the version on the status page only:
-# the commits past the tag and the commit, -dirty with changes on top, nothing
-# on a clean tag; DMXCSA_LABEL names a test build. The module version, and with
-# it the packages, stays the bare version. The recipe patches the tables of the
-# libdvbcsa submodule, so that alone is no change. Only asked of the dmxcsa
-# repo itself: sources copied into another repo would show that one's commits.
+# the commits past the tag and the last one, -dirty with changes on top, nothing
+# where the module is that of the tag; DMXCSA_LABEL names a test build. The
+# module version, and with it the packages, stays the bare version. The recipe
+# patches the tables of the libdvbcsa submodule, so that alone is no change.
+# Only asked of the dmxcsa repo itself: sources copied into another repo would
+# show that one's commits.
 git-top := $(realpath $(shell git -C $(src) rev-parse --show-toplevel 2>/dev/null))
 git-ours := $(and $(git-top),$(filter $(git-top),$(realpath $(src)/..)))
 git-tag := $(if $(git-ours),$(shell git -C $(src) describe --tags --abbrev=0 2>/dev/null))
-git-past := $(if $(git-ours),$(patsubst $(git-tag)%,%,$(shell git -C $(src) describe --tags --long 2>/dev/null)))
-git-dirty := $(if $(git-past),$(shell git -C $(src) diff --quiet --ignore-submodules=all HEAD -- . || echo -dirty))
-DMXCSA_BUILD ?= $(filter-out -0-g%,$(git-past))$(git-dirty)$(if $(DMXCSA_LABEL),-$(DMXCSA_LABEL))
+# only what the module is made of: a commit to the plugin or the docs is none
+git-in := -- . ':!*.md'
+git-count := $(if $(git-tag),$(shell git -C $(src) rev-list --count $(git-tag)..HEAD $(git-in) 2>/dev/null))
+git-last := $(if $(filter-out 0,$(git-count)),$(shell git -C $(src) log -1 --format=%h $(git-in) 2>/dev/null))
+git-past := $(if $(git-last),-$(git-count)-g$(git-last))
+git-dirty := $(if $(git-tag),$(shell git -C $(src) diff --quiet --ignore-submodules=all HEAD $(git-in) || echo -dirty))
+DMXCSA_BUILD ?= $(git-past)$(git-dirty)$(if $(DMXCSA_LABEL),-$(DMXCSA_LABEL))
 CFLAGS_main.o += -DDMXCSA_BUILD='"$(DMXCSA_BUILD)"'
 
 # the module is dmxcsa, so the main source must NOT be dmxcsa.c -

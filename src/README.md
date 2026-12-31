@@ -345,8 +345,9 @@ belong in the build matrix, not in the sources:
 | `-DDMXCSA_SOFTDEP='"demux …"'` | the dvb driver module(s) to load before this one, as the `MODULE_SOFTDEP` pre-dependency. Default `"demux"`; where the driver is a separate module, name it too so the load order holds. |
 
 The first line of `/proc/dmxcsa` carries, after the version, what the build
-was made from: `dmxcsa 2.0-preview3-12-g191a2a4` for 12 commits past the tag,
-`-dirty` with changes on top, nothing on a clean tag. `DMXCSA_LABEL=<name>` as a
+was made from: `dmxcsa 2.0-preview3-12-g191a2a4` for 12 commits to the module
+past the tag and the last of them, `-dirty` with changes on top, nothing where
+the module is that of the tag. `DMXCSA_LABEL=<name>` as a
 make variable appends a name for a test build. The module version, and with it
 the packages, stays the bare version.
 
