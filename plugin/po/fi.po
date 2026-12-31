@@ -1,0 +1,356 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: DmxcsaMonitor\n"
+"Report-Msgid-Bugs-To: \n"
+"POT-Creation-Date: 2026-12-17 20:33+0100\n"
+"PO-Revision-Date: 2026-12-19 10:37+0200\n"
+"Last-Translator: Orlandox\n"
+"Language-Team: Orlandox\n"
+"Language: fi\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+"X-Generator: Poedit 3.10\n"
+
+#: monitor.py:141 monitor.py:142
+msgid "Disabled"
+msgstr "Ei käytössä"
+
+#: monitor.py:141 monitor.py:973
+msgid "Automatic"
+msgstr "Automaattinen"
+
+#: monitor.py:141 monitor.py:142
+#, python-format
+msgid "%d ms"
+msgstr "%d ms"
+
+#: monitor.py:143
+msgid "Enable dmxcsa"
+msgstr "Ota dmxcsa käyttöön"
+
+#: monitor.py:143
+msgid ""
+"Switches the software descrambling of CSA-ALT channels on or off. Takes "
+"effect with the next channel switch."
+msgstr ""
+"Kytkee CSA-ALT-kanavien ohjelmallisen salauksenpurun päälle tai pois. Tulee "
+"voimaan seuraavan kanavanvaihdon yhteydessä."
+
+#: monitor.py:144
+msgid "CW delay compensation"
+msgstr "CW-viiveen kompensointi"
+
+#: monitor.py:144
+msgid ""
+"Compensates for CWs that arrive too late by delaying playback. 'Automatic' "
+"starts at a tenth of a second and raises the delay when a CW came too late, "
+"up to six seconds. A fixed value is the starting value instead and is raised "
+"in the same way when needed. Takes effect with the next channel switch."
+msgstr ""
+"Kompensoi liian myöhään saapuvia CW-avaimia viivästyttämällä toistoa. "
+"'Automaattinen' alkaa sekunnin kymmenesosasta ja kasvattaa viivettä aina "
+"kuuteen sekuntiin asti, jos CW saapuu liian myöhään. Kiinteä arvo toimii "
+"aloitusarvona, jota kasvatetaan tarvittaessa samalla tavalla. Tulee voimaan "
+"seuraavan kanavanvaihdon yhteydessä."
+
+#: monitor.py:145
+msgid "Decoder start delay"
+msgstr "Purkimen aloitusviive"
+
+#: monitor.py:145
+msgid ""
+"Select the delay to buffer descrambled data before starting playback. This "
+"can reduce AC3 audio dropouts by ensuring enough data is available when the "
+"decoder starts. Higher values are more stable but increase channel switch "
+"time."
+msgstr ""
+"Valitse viive, jolla purettua dataa puskuroidaan ennen toiston aloittamista. "
+"Tämä voi vähentää AC3-äänen pätkimistä varmistamalla, että dataa on "
+"riittävästi purkimen käynnistyessä. Suuremmat arvot ovat vakaampia, mutta "
+"hidastavat kanavanvaihtoa."
+
+#: monitor.py:147
+msgid "Show CW notifications"
+msgstr "Näytä CW-ilmoitukset"
+
+#: monitor.py:147
+msgid ""
+"Shows a short message on screen when a CW arrives too late or does not open "
+"the channel. The details are always written to the debug log."
+msgstr ""
+"Näyttää ruudulla lyhyen ilmoituksen, kun CW saapuu liian myöhään tai ei avaa "
+"kanavaa. Tarkemmat tiedot kirjataan aina vianmäärityslokiin."
+
+#: monitor.py:148
+#, python-format
+msgid "%d ms late"
+msgstr "%d ms myöhässä"
+
+#: monitor.py:329
+msgid "Late CWs"
+msgstr "Myöhästyneet CW:t"
+
+#: monitor.py:329
+msgid "Wrong CWs"
+msgstr "Väärät CW:t"
+
+#: monitor.py:329
+msgid "Dropouts"
+msgstr "Katkokset"
+
+#: monitor.py:332
+msgid "not available"
+msgstr "ei saatavilla"
+
+#: monitor.py:333 monitor.py:968
+msgid "none"
+msgstr "ei yhtään"
+
+#: monitor.py:551
+msgid "NOT LOADED"
+msgstr "EI LADATTU"
+
+#: monitor.py:553
+msgid "DISABLED"
+msgstr "POIS KÄYTÖSTÄ"
+
+#: monitor.py:555
+msgid "NOT ACTIVE"
+msgstr "EI AKTIIVINEN"
+
+#: monitor.py:557
+msgid "DISTURBANCE"
+msgstr "HÄIRIÖ"
+
+#: monitor.py:559
+msgid "WARNING"
+msgstr "VAROITUS"
+
+#: monitor.py:561
+msgid "NO ERRORS"
+msgstr "EI VIRHEITÄ"
+
+#: monitor.py:584
+msgid "UP/DOWN scroll"
+msgstr "YLÖS/ALAS vieritys"
+
+#: monitor.py:584
+msgid "OK/EXIT close"
+msgstr "OK/EXIT sulje"
+
+#: monitor.py:585 monitor.py:745
+msgid "Close"
+msgstr "Sulje"
+
+#: monitor.py:586 monitor.py:612
+msgid "Show CWs"
+msgstr "Näytä CW:t"
+
+#: monitor.py:612
+msgid "Hide CWs"
+msgstr "Piilota CW:t"
+
+#: monitor.py:626
+msgid "Test: next CW"
+msgstr "Testi: seuraava CW"
+
+#: monitor.py:626
+msgid ""
+"The next CW arrives late or wrong (BAD) once. Yellow starts the test, the "
+"monitor shows the effect."
+msgstr ""
+"Seuraava CW saapuu kerran myöhässä tai vääränä (BAD). Keltainen painike "
+"käynnistää testin, ja monitori näyttää vaikutuksen."
+
+#: monitor.py:643 monitor.py:646
+msgid "dmxcsa Settings"
+msgstr "dmxcsa-asetukset"
+
+#: monitor.py:649
+msgid "UP/DOWN select"
+msgstr "YLÖS/ALAS valitse"
+
+#: monitor.py:649
+msgid "LEFT/RIGHT change"
+msgstr "VASEN/OIKEA muuta"
+
+#: monitor.py:650
+msgid "Cancel"
+msgstr "Peruuta"
+
+#: monitor.py:651
+msgid "Save"
+msgstr "Tallenna"
+
+#: monitor.py:652
+msgid "Start test"
+msgstr "Aloita testi"
+
+#: monitor.py:694
+msgid "Yes"
+msgstr "Kyllä"
+
+#: monitor.py:694
+msgid "No"
+msgstr "Ei"
+
+#: monitor.py:726 plugin.py:18
+msgid "dmxcsa Monitor"
+msgstr "dmxcsa-monitori"
+
+#: monitor.py:734
+msgid "% descrambled"
+msgstr "% purettu"
+
+#: monitor.py:742
+msgid "Live descrambling"
+msgstr "Reaaliaikainen salauksenpurku"
+
+#: monitor.py:743
+#, python-format
+msgid "LAST %d SECONDS"
+msgstr "VIIMEISET %d SEKUNTIA"
+
+#: monitor.py:744
+#, python-format
+msgid "by %s"
+msgstr "tekijä %s"
+
+#: monitor.py:746 monitor.py:1009
+msgid "Details"
+msgstr "Tiedot"
+
+#: monitor.py:747 monitor.py:1012
+msgid "Events"
+msgstr "Tapahtumat"
+
+#: monitor.py:748
+msgid "Settings"
+msgstr "Asetukset"
+
+#: monitor.py:894
+msgid "dmxcsa is not loaded"
+msgstr "dmxcsa ei ole ladattu"
+
+#: monitor.py:902 monitor.py:905
+msgid "off"
+msgstr "pois"
+
+#: monitor.py:902 monitor.py:905
+msgid "Decoder"
+msgstr "Purin"
+
+#: monitor.py:905
+msgid "ready"
+msgstr "valmis"
+
+#: monitor.py:922
+msgid "Test: next CW will be wrong ..."
+msgstr "Testi: seuraava CW on väärä ..."
+
+#: monitor.py:922
+#, python-format
+msgid "Test: next CW comes %s ms late ..."
+msgstr "Testi: seuraava CW saapuu %s ms myöhässä ..."
+
+#: monitor.py:938
+msgid "packets without CW"
+msgstr "pakettia ilman CW:tä"
+
+#: monitor.py:940
+msgid "write errors"
+msgstr "kirjoitusvirhettä"
+
+#: monitor.py:941
+msgid "CWs"
+msgstr "CW:t"
+
+#: monitor.py:941
+msgid "ACTIVE"
+msgstr "AKTIIVINEN"
+
+#: monitor.py:941
+msgid "READY"
+msgstr "VALMIS"
+
+#: monitor.py:951
+msgid "0 scrambled packets"
+msgstr "0 salattua pakettia"
+
+#: monitor.py:966
+msgid "disturbance now"
+msgstr "häiriö nyt"
+
+#: monitor.py:968
+msgid "in total"
+msgstr "yhteensä"
+
+#: monitor.py:971
+msgid "automatic"
+msgstr "automaattinen"
+
+#: monitor.py:971
+msgid "fixed"
+msgstr "kiinteä"
+
+#: monitor.py:975
+msgid "Off"
+msgstr "Pois"
+
+#: monitor.py:982
+msgid "descrambled"
+msgstr "purettu"
+
+#: monitor.py:1004
+#, python-format
+msgid "RAM %s free"
+msgstr "RAM %s vapaana"
+
+#: monitor.py:1009
+msgid "dmxcsa is not loaded."
+msgstr "dmxcsa ei ole ladattu."
+
+#: plugin.py:18
+msgid "Live status of the dmxcsa module"
+msgstr "dmxcsa-moduulin reaaliaikainen tila"
+
+msgid "no data"
+msgstr "ei dataa"
+
+msgid "ok"
+msgstr "ok"
+
+msgid "warning"
+msgstr "varoitus"
+
+msgid "disturbance"
+msgstr "häiriö"
+
+msgid "Tuner"
+msgstr "Viritin"
+
+msgid "Shadow"
+msgstr "Varjo"
+
+msgid "Video/Audio"
+msgstr "Kuva/Ääni"
+
+msgid "BITRATE"
+msgstr "BITTIVIRTA"
+
+msgid "PACKETS/S"
+msgstr "PAKETTIA/S"
+
+msgid "DATA"
+msgstr "DATA"
+
+msgid "TOTAL PACKETS"
+msgstr "PAKETTEJA YHT."
+
+msgid "ERRORS"
+msgstr "VIRHEET"
+
+msgid "DELAY"
+msgstr "VIIVE"
