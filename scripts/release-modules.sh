@@ -84,7 +84,7 @@ if [ $add = 1 ]; then
 	[ $exists = 1 ] || { echo "no release $tag in $REPO to add to" >&2; exit 1; }
 else
 	[ $exists = 0 ] || [ $replace = 1 ] || { echo "release $tag exists in $REPO; pass --replace to replace it" >&2; exit 1; }
-	notes=$(awk -v h="## $ver" 'index($0,h)==1{f=1;next} /^## /{f=0} f' "$top/CHANGELOG.md")
+	notes=$(awk -v h="## $ver" '$0==h{f=1;next} /^## /{f=0} f' "$top/CHANGELOG.md")
 	[ -n "$notes" ] || { echo "no CHANGELOG section '## $ver'" >&2; exit 1; }
 fi
 # the tag sits on the "src: <version>" commit and has to be pushed first; its

@@ -4,7 +4,7 @@ How dmxcsa's `NX_HIDDEN` recpump path finds and calls the standard Nexus recpump
 pid channel functions in a driver whose symbol names are hashed (`__xxxxxx`). The driver
 itself is used as it is: nothing of it was rebuilt or copied, the analysis only worked out
 which hashed name stands for which documented Nexus function. The implementation is
-`src/nexus_find.c`.
+`src/dvb/nexus_find.c`.
 
 - **Reference:** a bcm7252s box with the driver `e4hd` (~8.9 MB) and its loader chain
   `e4hd_1..3`, kernel 4.10.12 armv7l. The Nexus api lives in `e4hd_4.ko`, 13133 function

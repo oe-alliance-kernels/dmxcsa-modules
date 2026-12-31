@@ -48,10 +48,24 @@ descrambler does. Look there first.
 
 ```
 src/            the module
-  main.c          ca and demux hooks, slots, tap, shadow, decoder hand-over,
-                  playback paths and the delay of each node
+  dvb/            the backend for Linux DVB demux and ca devices
+    dvb.c           ca and demux hooks, slots, tap, shadow, decoder hand-over
+                    and the playback paths
+    nexus_tap.c     the Broadcom recpump as the tap, nexus_find.c finds it
+                    where the driver hashes its names
+    playpump.c      the et playback pump fed under both its locks
+    stm_pti.c       the transport processor of the SH4 boxes
+  cnxt/           the backend for the Coolstream HD2's cnxt driver
+    cnxt.c          the same as dvb/dvb.c, on the driver's own calls
+  status.c        /proc/dmxcsa and the files in /sys/module/dmxcsa, written
+                  from what a backend fills in (status.h)
+  params.c        the parameters every backend has
   engine.c        the descrambler of one slot on one path
   line.c          the playback delay line
+  delay.c         the rules of the delay: where it starts, how a late word
+                  raises it, how a path waits for a word that is late
+  words.c         the control words: taking a new one in, the checksum
+                  count, test_cw
   csa_kernel.c    stands in for libdvbcsa's dvbcsa_bs_algo.c (see below)
   csa_neon.c      runs the bitslice under kernel_neon_begin() on arm
   csa_dual.c      32-bit arm: NEON or the 32-bit word, picked at load
@@ -295,7 +309,7 @@ byte-identical to upstream and can be refreshed without carrying a patch.
   204 ms after instead of 725 ms. There the pace does not run. The gfutures
   drivers (e4hd, hd51 and their kin) build Nexus in with every name hashed
   and export none of it: there the recpump's functions are found by their
-  shape (`src/nexus_find.c`), against the same Nexus of the vuuno4k that
+  shape (`src/dvb/nexus_find.c`), against the same Nexus of the vuuno4k that
   names them, and the parser band is again the demux node's number. On an
   E4HD Ultra the tap came in blocks of 188 KB up to 331 ms apart before, now
   evenly with at most 11 KB waiting. The Xtrend et5x00, et6x00 and et9x00
@@ -304,7 +318,7 @@ byte-identical to upstream and can be refreshed without carrying a patch.
   found, the driver hands the tap over in blocks as before, and the pace
   spreads them out.
 - **The playback pump of the et5x00, et6x00 and et9x00 is fed under both its
-  locks** (`src/playpump.c`, `playpump-lock-<box>` in `src/Makefile`). Their
+  locks** (`src/dvb/playpump.c`, `playpump-lock-<box>` in `src/Makefile`). Their
   driver writes to the pump under one lock, while its scheduler counts off what
   has been played under another. Where the two met, the pump lost count, took
   itself for full some minutes later and the picture stood still for good.
@@ -539,7 +553,7 @@ Parameters, under `/sys/module/dmxcsa/parameters/`:
 | `pace` | 1 paces the decoder's stream by its pcr behind a tap that hands over in blocks, 0 never; from the next channel change. Defaults to 1, 0 where a decoder does not take it (`pace-<box>` in `src/Makefile`: et5x00, et6x00, et9x00, dm500hd, dm500hdv2, dm7020hd, dm7020hdv2, dm800se, dm800sev2) (writable) |
 | `fcc_ahead` | 1 reads the csa-alt services a fast channel change device keeps ready along, for the picture to come at once, 0 begins with the channel change, for testing. Defaults to 1 (writable) |
 | `recpump` | 1 reads the tap from a recpump of our own where the driver has the Nexus api, exported or found by its shape, 0 leaves it to the driver as on a box that has not, for testing; from the next channel change. Defaults to 1 (writable) |
-| `feed_steady` | 1 descrambles the decoder's stream ahead of its time, in full batches while it waits out the delay, and hands it over in many small pieces; 0 gathers what has come due, as on most receivers; -1 (default) is 1 where the decoder needs it, the ARM drivers whose Nexus is found by its shape, else 0. Not used while the pace runs; with the delay off, 4 KB go out at a time, at more cpu. Read when a service starts (writable) |
+| `feed_steady` | 1 descrambles the decoder's stream ahead of its time, in full batches while it waits out the delay, and hands it over in many small pieces; while a late word is waited for, the decoders are paused through their owner's files and go on once they stood as long as the delay was raised by; 0 gathers what has come due, as on most receivers; -1 (default) is 1 where the decoder needs it, the ARM drivers whose Nexus is found by its shape, else 0. Not used while the pace runs; with the delay off, 4 KB go out at a time, at more cpu. Read when a service starts (writable) |
 | `tap_kb` | the tap's buffer in KB, 64-8192; from the next channel change. Defaults to 2048 (`tap-kb-<box>` in `src/Makefile` for another per box). A Vu+ driver hands over no more than the tap has room for, other drivers throw away a block that does not fit (writable) |
 | `tap_recording` | 1 sets the tap up the way a recording sets its own up, for drivers that feed only such a tap; a running tap is set up anew at once. Defaults to 0, 1 on u57 boxes (`tap-rec-<box>` in `src/Makefile`) (writable) |
 | `relink` | 1 links csa-alt pids to their slot and takes them back after every filter start, for drivers that leave a freed pid channel on old keys. Defaults to 1 on Dreamboxes other than DreamOne and DreamTwo, 0 elsewhere (`relink-<box>` in `src/Makefile`) (writable) |

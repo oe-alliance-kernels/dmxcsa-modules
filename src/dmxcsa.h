@@ -1,11 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * What main.c, engine.c and line.c share.
+ * What the backends (dvb/, cnxt/), engine.c, line.c and status.c share.
  */
 #ifndef DMXCSA_H
 #define DMXCSA_H
 
-#define DMXCSA_VERSION	"2.1.0"
+#define DMXCSA_VERSION	"2.2.0-next3"
 
 #include <linux/types.h>
 #include <linux/compiler.h>
@@ -13,6 +13,11 @@
 
 #include <linux/ktime.h>
 #include <linux/version.h>
+
+/* strlcpy() is gone from 6.8 on */
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
+#define strlcpy(dst, src, n)	strscpy(dst, src, n)
+#endif
 
 /* what 2.6.18 (the dm800, which counts itself 2.6.19) does not have yet; bool
  * and the like come from kcompat.h, which every file sees first */
@@ -53,6 +58,37 @@ static inline struct inode *file_inode(const struct file *f)
 	return f->f_path.dentry->d_inode;
 }
 #endif
+/*
+ * Before 2.6.36 a parameter with its own set and get takes the two functions
+ * straight, with a kernel_param that is not const.
+ */
+#include <linux/moduleparam.h>
+#if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 36)
+struct kernel_param_ops {
+	int (*set)(const char *val, const struct kernel_param *kp);
+	int (*get)(char *buf, const struct kernel_param *kp);
+};
+
+#define module_param_cb(name, ops, arg, perm)				\
+	static int name##_set_old(const char *val, struct kernel_param *kp)	\
+	{								\
+		return (ops)->set(val, kp);				\
+	}								\
+	static int name##_get_old(char *buf, struct kernel_param *kp)	\
+	{								\
+		return (ops)->get(buf, kp);				\
+	}								\
+	module_param_call(name, name##_set_old, name##_get_old, arg, perm)
+
+static inline int param_get_int_const(char *buf, const struct kernel_param *kp)
+{
+	return param_get_int(buf, (struct kernel_param *)kp);
+}
+#define PARAM_GET_INT		param_get_int_const
+#else
+#define PARAM_GET_INT		param_get_int
+#endif
+
 /* and what 2.6.32 (the SH4 boxes) does not have either */
 #if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 39)
 #include <linux/kernel.h>
@@ -242,6 +278,10 @@ static inline struct proc_dir_entry *proc_create(const char *name, mode_t mode,
 #define BATCH_MAX	128
 #define MAX_SLOTS	16
 #define MAX_PIDS	8
+#define MAX_RDR		16	/* demux files read at once */
+#define MAX_DEC		16	/* decoder filters followed */
+#define MAX_PATHS	4	/* decoders fed at once: a picture in picture, four windows */
+#define PMT_CAS		8	/* ca systems kept per service */
 #define ALGO_CSA	0
 #define ALGO_CSA_ALT	3
 
@@ -291,6 +331,17 @@ extern spinlock_t slotlock;		/* the ca hook runs in another context */
  */
 extern int ca_off;
 
+static inline u64 now_ns(void)
+{
+	return ktime_get_ns();
+}
+
+/* when the part up to n of len bytes had arrived */
+static inline u64 part_ns(u64 from, u64 to, size_t n, size_t len)
+{
+	return to > from && len ? from + div_u64((to - from) * n, len) : from;
+}
+
 static inline int slot_dmx(const struct slot *s)
 {
 	return s->node - ca_off;
@@ -304,6 +355,7 @@ extern u64 st_pes_ok, st_pes_bad;
 /* packets a path took from another that had descrambled them, and those it
  * descrambled itself while two shared */
 extern u64 st_memo_hit, st_memo_miss;
+extern u64 st_foreign_ns;
 /* where the time went since load, in ns: reading the tap, checking what came
  * and putting it on the line, taking it off, going through the packets, the
  * descrambling itself, the decoder's writes */
@@ -318,6 +370,7 @@ enum {
 	DMXCSA_EV_N
 };
 void dmxcsa_event(int what, int node);
+bool dmxcsa_main_slot(const struct slot *s);
 /* for /sys/module/dmxcsa/badcw: a new word that does not open its period */
 struct engine;
 void dmxcsa_badcw(const struct engine *e, const u8 *cw);
@@ -325,6 +378,10 @@ void dmxcsa_badcw(const struct engine *e, const u8 *cw);
 void dmxcsa_resync(int node);
 
 void say(const char *fmt, ...) __printf(1, 2);
+
+struct file;
+/* a file by name from the root of init, see files.c */
+struct file *dmx_open(const char *name, int flags);
 
 /* csa_kernel.c */
 void dmxcsa_decrypt(const struct dvbcsa_bs_key_s *, const struct dvbcsa_bs_batch_s *,
@@ -405,6 +462,12 @@ struct engine *engine_new(int slot);
 void engine_free(struct engine *e);
 /* at unload, once no engine is left */
 void engine_exit(void);
+/* what one descrambler counted since it was made, see outputs_show() */
+struct engine_count {
+	u64 scrambled, descrambled, nokey, pes_ok, pes_bad;
+	u64 cw[2];			/* words taken in, even and odd */
+};
+void engine_count_add(const struct engine *e, struct engine_count *sum);
 /* keep_unopened: towards a decoder a period nothing opens stays marked as it
  * came, so the decoder skips it; a file wants the hole blanked. */
 void engine_descramble(struct engine *e, u8 *data, size_t len, bool keep_unopened);
@@ -445,6 +508,11 @@ int engine_slot(const struct engine *e);
 bool dmxcsa_peek_pts(const struct slot *s, const u8 *pkt, u64 *pts);
 /* the parity of the word the last shortfall was measured on */
 int engine_late_parity(const struct engine *e);
+/* the parity the output is in, -1 = none yet or nothing descrambled */
+int engine_parity(const struct engine *e);
+/* how early the word of the last period came, in ms, < 0 late; false = none yet */
+bool engine_lead(const struct engine *e, int *ms);
+void engine_lead_late(struct engine *e, int parity, int ms);
 /* the word in force for a parity */
 void engine_cw(const struct engine *e, int parity, u8 *cw);
 
@@ -477,6 +545,7 @@ static inline ssize_t playpump_write(struct file *f, const char *b, size_t n)
 
 /* the tap from a nexus recpump of our own, see nexus_tap.c */
 struct nxtap;
+struct dvb_device;
 #ifndef __sh__
 /* the api's functions the tap calls, see nexus_find.c */
 enum nx_fn {
@@ -487,7 +556,6 @@ enum nx_fn {
 struct module *nx_find(unsigned long *fn, bool tell);
 int nx_init(void);
 void nx_exit(void);
-struct dvb_device;
 void nx_demux(struct dvb_device *d);
 bool nx_usable(void);
 bool nx_sound_short(void);

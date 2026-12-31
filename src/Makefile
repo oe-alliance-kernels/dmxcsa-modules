@@ -51,6 +51,9 @@ else ifneq ($(filter CONFIG_ARCH_HI3% CONFIG_ARCH_S40,$(.VARIABLES)),)
 else ifneq ($(CONFIG_BRCMSTB)$(CONFIG_ARCH_BRCMSTB)$(CONFIG_BMIPS_GENERIC),)
   family-rebind := 23
   family-relink := 0
+else ifneq ($(CONFIG_ARCH_KRONOS),)
+  # Coolstream HD2 (cnxt/cnxt.c): the tap takes what neutrino's own recordings take
+  family-tap-kb := 3008
 endif
 
 # per-box exceptions, by box or by machine: rebind-<box> := N, relink-<box> := N, pace-<box> := 0|1,
@@ -62,12 +65,12 @@ pace-et5x00 := 0
 pace-et6x00 := 0
 pace-et9x00 := 0
 # their playback pump loses count where a write meets its scheduler, and then
-# stands still for good: it is fed with both locks held, see playpump.c
+# stands still for good: it is fed with both locks held, see dvb/playpump.c
 playpump-lock-et5x00 := 1
 playpump-lock-et6x00 := 1
 playpump-lock-et9x00 := 1
 # the tap is a recpump of our own, looked for in the older Nexus within their
-# driver, see nexus_find.c; the other families need no entry
+# driver, see dvb/nexus_find.c; the other families need no entry
 recpump-et5x00 := 1
 recpump-et6x00 := 1
 recpump-et9x00 := 1
@@ -108,7 +111,7 @@ DMXCSA_PACE ?= $(call per-box,pace)
 ifneq ($(DMXCSA_PACE),)
   ccflags-y += -DDMXCSA_PACE=$(DMXCSA_PACE)
 endif
-DMXCSA_TAP_KB ?= $(call per-box,tap-kb)
+DMXCSA_TAP_KB ?= $(or $(call per-box,tap-kb),$(family-tap-kb))
 ifneq ($(DMXCSA_TAP_KB),)
   ccflags-y += -DDMXCSA_TAP_KB=$(DMXCSA_TAP_KB)
 endif
@@ -117,7 +120,7 @@ ifeq ($(call per-box,tap-rec),1)
 endif
 ifeq ($(call per-box,playpump-lock),1)
   ccflags-y += -DDMXCSA_PLAYPUMP_LOCK
-  playpump-objs := playpump.o
+  playpump-objs := dvb/playpump.o
 endif
 ifeq ($(call per-box,recpump),1)
   ccflags-y += -DDMXCSA_RECPUMP
@@ -125,12 +128,18 @@ endif
 ifeq ($(call per-box,shadow),last)
   ccflags-y += -DDMXCSA_SHADOW_LAST
 endif
-# decoders that take large writes, see FEED_MIN in main.c
+# decoders that take large writes, see FEED_MIN in dvb/dvb.c
 ifneq ($(family-feed-big),)
   ccflags-y += -DDMXCSA_FEED_BIG
 endif
 ifneq ($(family-feed-wait),)
   ccflags-y += -DDMXCSA_FEED_WAIT_MS=$(family-feed-wait)
+endif
+# Neutrino builds the psi itself and records without the pat, so every reader
+# is a recording there, never a self-decoding pip or audio tap, see rdr_role().
+# The Neutrino recipes pass this; the openATV/enigma2 build leaves it unset.
+ifeq ($(DMXCSA_NEUTRINO),1)
+  ccflags-y += -DDMXCSA_NEUTRINO
 endif
 
 # What the build was made from, after the version on the status page only:
@@ -150,7 +159,7 @@ git-last := $(if $(filter-out 0,$(git-count)),$(shell git -C $(src) log -1 --for
 git-past := $(if $(git-last),-$(git-count)-g$(git-last))
 git-dirty := $(if $(git-tag),$(shell git -C $(src) diff --quiet --ignore-submodules=all HEAD $(git-in) || echo -dirty))
 DMXCSA_BUILD ?= $(git-past)$(git-dirty)$(if $(DMXCSA_LABEL),-$(DMXCSA_LABEL))
-CFLAGS_main.o += -DDMXCSA_BUILD='"$(DMXCSA_BUILD)"'
+CFLAGS_status.o += -DDMXCSA_BUILD='"$(DMXCSA_BUILD)"'
 
 # the module is dmxcsa, so the main source must NOT be dmxcsa.c -
 # kbuild would then silently drop it from the link
@@ -170,7 +179,16 @@ else
   TRANSPOSE_STREAM := dvbcsa_bs_transpose_stream.o
 endif
 
-dmxcsa-objs := main.o engine.o line.o csa_neon.o \
+# Coolstream HD2 (kronos) has no Linux DVB demux: the cnxt driver is driven
+# directly, see cnxt/cnxt.c, which takes the place of dvb/dvb.c; the engine
+# and the delay line are the same, and status.c writes what both show
+ifneq ($(CONFIG_ARCH_KRONOS),)
+  dmxcsa-cnxt := y
+  dmxcsa-objs := cnxt/cnxt.o engine.o line.o delay.o words.o status.o params.o files.o
+else
+  dmxcsa-objs := dvb/dvb.o engine.o line.o delay.o words.o status.o params.o files.o
+endif
+dmxcsa-objs += csa_neon.o \
 	libdvbcsa/src/dvbcsa_block.o \
 	libdvbcsa/src/dvbcsa_key.o
 # the dual build compiles csa_kernel.c and the bitslice sources into each half
@@ -183,9 +201,9 @@ else
 	libdvbcsa/src/$(TRANSPOSE_STREAM)
 endif
 ifeq ($(ARCH),sh)
-  dmxcsa-objs += stm_pti.o
-else
-  dmxcsa-objs += nexus_tap.o nexus_find.o $(playpump-objs)
+  dmxcsa-objs += dvb/stm_pti.o
+else ifeq ($(dmxcsa-cnxt),)
+  dmxcsa-objs += dvb/nexus_tap.o dvb/nexus_find.o $(playpump-objs)
 endif
 
 ccflags-y += -I$(src) -I$(src)/libdvbcsa/src \
@@ -197,6 +215,14 @@ ccflags-y += -I$(src) -I$(src)/libdvbcsa/src \
 # Android kernels keep the file calls we make behind a symbol namespace
 ifneq ($(shell grep -qs VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver $(objtree)/Module.symvers && echo y),)
   ccflags-y += -DDMXCSA_VFS_NS
+endif
+
+# file_open_root() comes in three forms, see files.c: dentry and vfsmount
+# (3.x), the same with a mode (4.x), a struct path (5.12 on)
+ifneq ($(shell grep -qs "file_open_root.const struct path" $(srctree)/include/linux/fs.h && echo y),)
+  ccflags-y += -DDMXCSA_OPEN_ROOT_PATH
+else ifneq ($(shell grep -s -A1 "file_open_root.struct dentry" $(srctree)/include/linux/fs.h | grep -qs umode_t && echo y),)
+  ccflags-y += -DDMXCSA_OPEN_ROOT_MODE
 endif
 
 # __module_address is no longer exported on newer kernels (5.15); there it
