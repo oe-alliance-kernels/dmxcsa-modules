@@ -508,7 +508,8 @@ local function readEcm(text)
 		return nil, nil
 	end
 	text = "\n" .. text
-	local value = text:match("\n%s*[Ee][Cc][Mm]%s*[Tt][Ii][Mm][Ee]%s*[:=]%s*([%d%.]+)")
+	local value = text:match("\n%s*[Ee][Cc][Mm]%s*[Tt][Ii][Mm][Ee]%s*[:=]%s*(%d+[.,]?%d*)")
+	value = value and value:gsub(",", ".") -- OSCam writes a decimal comma when its httplocale has one
 	local milliseconds = tonumber(value or "")
 	if milliseconds and value:find(".", 1, true) then -- in ms, or in seconds with a decimal point
 		milliseconds = milliseconds * 1000

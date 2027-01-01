@@ -451,11 +451,12 @@ class DmxcsaStatus(object):
 		else:
 			return None, None, None, None
 		# OSCam writes it in the format of ecminfo_type: oscam, oscam ms, wicardd, mgcamd, cccam, camd3 or gbox.
-		found = search(r"(?im)^\s*ecm\s*time\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)", text)
+		found = search(r"(?im)^\s*ecm\s*time\s*[:=]\s*([0-9]+(?:[.,][0-9]+)?)", text)
 		milliseconds = None
 		if found:
-			value = float(found.group(1))
-			milliseconds = int(round(value * 1000 if "." in found.group(1) else value))  # In ms, or in seconds with a decimal point.
+			number = found.group(1).replace(",", ".")  # OSCam writes a decimal comma when its httplocale has one.
+			value = float(number)
+			milliseconds = int(round(value * 1000 if "." in number else value))  # In ms, or in seconds with a decimal point.
 		else:
 			found = search(r"(?im)^\s*([0-9]+)\s*msec\b", text)  # wicardd and mgcamd.
 			milliseconds = int(found.group(1)) if found else None
