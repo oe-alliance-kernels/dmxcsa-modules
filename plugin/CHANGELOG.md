@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+
+- On images without CW notifications of their own, such as DreamOS, the
+  plugin shows them itself, also while the monitor is closed: black when
+  a CW came too late and the delay was raised, yellow when the delay is
+  at its maximum, red when a CW is wrong. They need dmxcsa 2.0.0 or newer
+  and can be switched off in the settings.
+- The Finnish and Turkish translations are complete.
+
 ## 1.2.1
 
 - Without a loaded dmxcsa module the monitor no longer raises an error
