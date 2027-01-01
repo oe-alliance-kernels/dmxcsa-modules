@@ -283,3 +283,30 @@ msgstr "CW çok geç geldi. Bu kanal için azami gecikmeye ulaşıldı."
 
 msgid "The CW is wrong. The channel cannot be descrambled at the moment."
 msgstr "CW hatalı. Kanalın şifresi şu anda çözülemiyor."
+
+msgid "Last %d seconds"
+msgstr "Son %d saniye"
+
+msgid "packets dropped"
+msgstr "paket atıldı"
+
+msgid "%d× raised"
+msgstr "%d× artırıldı"
+
+msgid "%s without CW"
+msgstr "%s CW'siz"
+
+msgid "%d%% capacity"
+msgstr "%%%d kapasite"
+
+msgid "period %ds"
+msgstr "periyot %d sn"
+
+msgid "Capacity %s Mbit/s"
+msgstr "Kapasite %s Mbit/s"
+
+msgid "lead %s s"
+msgstr "%s sn erken"
+
+msgid "%s s late"
+msgstr "%s sn geç"

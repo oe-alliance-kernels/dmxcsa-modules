@@ -363,3 +363,63 @@ msgstr "CW saapui liian myöhään. Tämän kanavan enimmäisviive on saavutettu
 
 msgid "The CW is wrong. The channel cannot be descrambled at the moment."
 msgstr "CW on väärä. Kanavan salausta ei voida tällä hetkellä purkaa."
+
+msgid "direct"
+msgstr "suora"
+
+msgid "Last %d seconds"
+msgstr "Viimeiset %d sekuntia"
+
+msgid "Main picture"
+msgstr "Pääkuva"
+
+msgid "PiP"
+msgstr "PiP"
+
+msgid "Recording"
+msgstr "Tallennus"
+
+msgid "Stream"
+msgstr "Suoratoisto"
+
+msgid "Timeshift"
+msgstr "Ajansiirto"
+
+msgid "Stream/Recording"
+msgstr "Suoratoisto/Tallennus"
+
+msgid "Reader"
+msgstr "Lukija"
+
+msgid "Scroll"
+msgstr "Vieritä"
+
+msgid "1 service"
+msgstr "1 kanava"
+
+msgid "%d services"
+msgstr "%d kanavaa"
+
+msgid "packets dropped"
+msgstr "pakettia hylätty"
+
+msgid "%d× raised"
+msgstr "%d× nostettu"
+
+msgid "%s without CW"
+msgstr "%s ilman CW:tä"
+
+msgid "%d%% capacity"
+msgstr "%d %% kapasiteetista"
+
+msgid "period %ds"
+msgstr "jakso %d s"
+
+msgid "Capacity %s Mbit/s"
+msgstr "Kapasiteetti %s Mbit/s"
+
+msgid "lead %s s"
+msgstr "%s s etuajassa"
+
+msgid "%s s late"
+msgstr "%s s myöhässä"
