@@ -274,3 +274,12 @@ msgstr "1 kanal"
 
 msgid "%d services"
 msgstr "%d kanal"
+
+msgid "The CW arrived too late. The channel is played with a slight delay."
+msgstr "CW çok geç geldi. Kanal hafif gecikmeli olarak oynatılıyor."
+
+msgid "The CW arrived too late. The maximum delay for this channel is reached."
+msgstr "CW çok geç geldi. Bu kanal için azami gecikmeye ulaşıldı."
+
+msgid "The CW is wrong. The channel cannot be descrambled at the moment."
+msgstr "CW hatalı. Kanalın şifresi şu anda çözülemiyor."

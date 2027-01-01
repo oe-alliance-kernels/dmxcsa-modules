@@ -290,3 +290,12 @@ msgstr "Vorlauf %s s"
 
 msgid "%s s late"
 msgstr "%s s zu spät"
+
+msgid "The CW arrived too late. The channel is played with a slight delay."
+msgstr "Das CW kam zu spät. Der Sender wird etwas zeitversetzt wiedergegeben."
+
+msgid "The CW arrived too late. The maximum delay for this channel is reached."
+msgstr "Das CW kam zu spät. Maximaler Zeitversatz für diesen Sender erreicht."
+
+msgid "The CW is wrong. The channel cannot be descrambled at the moment."
+msgstr "Das CW ist falsch. Der Sender kann aktuell nicht entschlüsselt werden."

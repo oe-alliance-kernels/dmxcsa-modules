@@ -354,3 +354,12 @@ msgstr "VIRHEET"
 
 msgid "DELAY"
 msgstr "VIIVE"
+
+msgid "The CW arrived too late. The channel is played with a slight delay."
+msgstr "CW saapui liian myöhään. Kanava toistetaan pienellä viiveellä."
+
+msgid "The CW arrived too late. The maximum delay for this channel is reached."
+msgstr "CW saapui liian myöhään. Tämän kanavan enimmäisviive on saavutettu."
+
+msgid "The CW is wrong. The channel cannot be descrambled at the moment."
+msgstr "CW on väärä. Kanavan salausta ei voida tällä hetkellä purkaa."

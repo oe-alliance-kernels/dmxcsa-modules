@@ -7,8 +7,9 @@ Enigma2 plugin that shows the live state of the dmxcsa module: share of
 descrambled packets, packets without a key, late and bad control words, the
 playback delay, a 60-second history and the module's event log. The blue
 button opens the dmxcsa settings (on/off, CW delay compensation, decoder start
-delay and, where the image has them, CW notifications); the plugin sets them
-at every start on images that do not do so themselves.
+delay and CW notifications); the plugin sets them at every start on images that
+do not do so themselves. Where the image has no CW notifications of its own,
+the plugin shows them, also while the monitor is closed.
 
 Runs on Python 2.7 and 3, openATV and other OE-Alliance images as well as
 DreamOS. The installers (`.ipk`, and `.deb` for DreamOS) come with the latest

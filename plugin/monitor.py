@@ -150,7 +150,7 @@ class DmxcsaConfig(object):
 			self.add("enabled", "enabled", lambda: ConfigYesNo(default=True), _("Enable dmxcsa"), _("Switches the software descrambling of CSA-ALT channels on or off. Takes effect with the next channel switch."))
 			self.add("playbackDelay", "delay", lambda: ConfigSelection(default="-1", choices=delays), _("CW delay compensation"), _("Compensates for CWs that arrive too late by delaying playback. 'Automatic' starts at a tenth of a second and raises the delay when a CW came too late, up to six seconds. A fixed value is the starting value instead and is raised in the same way when needed. Takes effect with the next channel switch."))
 			self.add("bufferTime", "prebuffer", lambda: ConfigSelection(default="0", choices=buffers), _("Decoder start delay"), _("Select the delay to buffer descrambled data before starting playback. This can reduce AC3 audio dropouts by ensuring enough data is available when the decoder starts. Higher values are more stable but increase channel switch time."))
-			if hasattr(config.softcsa, "notifications"):  # Only images with the toast messages have it.
+			if hasattr(config.softcsa, "notifications"):  # Of the image or of notify.py, missing where neither can show them.
 				self.entries.append((config.softcsa.notifications, _("Show CW notifications"), _("Shows a short message on screen when a CW arrives too late or does not open the channel. The details are always written to the debug log.")))
 			self.test = ConfigSelection(default="1000", choices=[("bad", "BAD")] + [(str(x), _("%d ms late") % x) for x in steps])  # Not a setting, never saved.
 		return self.entries
