@@ -3052,6 +3052,65 @@ static struct file *tap_open(struct dpath *dp)
 	return f;
 }
 
+/*
+ * The brcm7335 drivers of DAGS (Edision and others on kernel 3.9.7) take a
+ * recpump for a tap only when it starts on pid 0, as a recording does: the
+ * first free one of ten, kept in recpumpIdx. A tap on any other pid takes
+ * whatever recpumpIdx holds - the one of the last recording, or -1 before the
+ * first, which passes its check and is read from beside the table: an oops.
+ * There the tap is always taken as a recording takes it, and one on a pid of
+ * its own is not asked for.
+ */
+#define DAGS_PUMPS	10
+static unsigned int (*p_freepump)(void);
+static void *(*p_getrecpump)(int);
+static struct module *pump_mod;
+
+static void pump_check_get(void)
+{
+	unsigned long f = dmxcsa_ksym("Get_FreePump");
+	unsigned long g = dmxcsa_ksym("get_recpump");
+	struct module *mod;
+
+	if (!f || !g)
+		return;
+	preempt_disable();
+	mod = dmxcsa_module_at(f);
+	if (!mod || mod != dmxcsa_module_at(g) || !try_module_get(mod))
+		mod = NULL;
+	preempt_enable();
+	if (!mod)
+		return;
+	pump_mod = mod;
+	p_freepump = (void *)f;
+	p_getrecpump = (void *)g;
+	tap_as_recording = true;
+	tap_why = "the driver shares recpumps";
+	pr_info("dmxcsa: %s: the tap is taken as a recording takes it\n", mod->name);
+}
+
+static void pump_check_put(void)
+{
+	if (pump_mod)
+		module_put(pump_mod);
+	pump_mod = NULL;
+	p_freepump = NULL;
+	p_getrecpump = NULL;
+}
+
+/* a tap there on pid 0 would find no recpump, on any other it shares one */
+static bool pump_missing(u16 pid)
+{
+	unsigned int i;
+
+	if (!p_freepump)
+		return false;
+	if (pid)
+		return true;
+	i = p_freepump() & 0xff;
+	return i < DAGS_PUMPS && !p_getrecpump(i);
+}
+
 static long tap_filter(struct dpath *dp, struct dmx_pes_filter_params *p)
 {
 	long ret;
@@ -3059,6 +3118,10 @@ static long tap_filter(struct dpath *dp, struct dmx_pes_filter_params *p)
 	p->flags = tap_as_recording ? 0 : DMX_IMMEDIATE_START;
 	if (tap_as_recording)
 		p->pid = 0;
+	if (pump_missing(p->pid)) {
+		say("demux%d: no recpump of the driver's for a tap on pid %u", dp->node, p->pid);
+		return -EBUSY;
+	}
 	ret = dmx_call(dp->tap, DMX_SET_PES_FILTER, p);
 	if (!ret && tap_as_recording)
 		ret = dmx_call(dp->tap, DMX_START, NULL);
@@ -9479,6 +9542,7 @@ static int __init dmxcsa_init(void)
 		pr_warn("dmxcsa: no decoder nodes found, decoders are not started again\n");
 	hook_fcc();
 
+	pump_check_get();
 	stm_pti_init();
 	nx_init();
 	dmxcsa_files_init(&be);
@@ -9504,6 +9568,7 @@ static int __init dmxcsa_init(void)
 				worker[i] = NULL;
 			}
 		dmxcsa_files_exit();
+		pump_check_put();
 		unhook_fcc();
 		unhook_av_nodes();
 		unhook_ca_nodes();
@@ -9582,6 +9647,7 @@ static void __exit dmxcsa_exit(void)
 	if (own_task)
 		kthread_stop(own_task);
 	nx_exit();
+	pump_check_put();
 	dmxcsa_files_exit();
 	dmxcsa_status_exit();
 
